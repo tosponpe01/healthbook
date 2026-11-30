@@ -54,7 +54,7 @@ var DemoSHA = (function () {
  * ข้อมูลทั้งหมดอยู่ในเครื่องนี้เท่านั้น ไม่ส่งไปไหน ใช้สาธิตและทดลองก่อนเชื่อมระบบจริง */
 (function () {
   'use strict';
-  var STORE = 'healthbook.demo.data', FSTORE = 'healthbook.demo.files', VERSION = 15;
+  var STORE = 'healthbook.demo.data', FSTORE = 'healthbook.demo.files', VERSION = 18;
   var sheets = {}, props = {}, files = {}, folders = {}, nId = 0;
 
   /* ---------- ชีต ---------- */
@@ -162,7 +162,8 @@ var DemoSHA = (function () {
     DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' }
   };
   var PropertiesService = { getScriptProperties: function () { return { getProperty: function (k) { return props.hasOwnProperty(k) ? props[k] : null; }, setProperty: function (k, v) { props[k] = String(v); }, deleteProperty: function (k) { delete props[k]; } }; } };
-  var LockService = { getScriptLock: function () { return { waitLock: function () {}, tryLock: function () { return true; }, releaseLock: function () {} }; } };
+  var demoLock = function () { return { waitLock: function () {}, tryLock: function () { return true; }, releaseLock: function () {} }; };
+  var LockService = { getScriptLock: demoLock, getDocumentLock: demoLock };
   function fileObj(f) {
     var isImg = /^image\//.test(f.mime);
     return {
@@ -196,7 +197,13 @@ var DemoSHA = (function () {
     getFileById: function (id) { if (!files[id]) throw new Error('no file'); return fileObj(files[id]); }
   };
   var ContentService = { createTextOutput: function (s) { return { body: s, setMimeType: function () { return this; } }; }, MimeType: { JSON: 'json' } };
-  var CacheService = { getScriptCache: function () { return { get: function () { return null; }, put: function () {}, remove: function () {} }; } };
+  /* แคช: โหมดตัวอย่างจำเฉพาะห้องพักผ่อน (lz…) ในหน่วยความจำ ส่วนอื่นเหมือนไม่มีแคช */
+  var lzMem = {};
+  var CacheService = { getScriptCache: function () { return {
+    get: function (k) { var e = /^lz/.test(k) && lzMem[k]; return e && e.until > Date.now() ? e.v : null; },
+    put: function (k, v, ttl) { if (/^lz/.test(k)) lzMem[k] = { v: String(v), until: Date.now() + (ttl || 600) * 1000 }; },
+    remove: function (k) { delete lzMem[k]; }
+  }; } };
   var ScriptApp = { getProjectTriggers: function () { return []; } };
   /* ค่าฝุ่นตัวอย่าง (โหมดตัวอย่างต่อ Air4Thai ไม่ได้) */
   var UrlFetchApp = { fetch: function () {
@@ -279,6 +286,14 @@ var FQ = (function () {
     /* 6B-39 ช่วงทดลอง: ป๊อปอัป สิ่งที่อยากได้ (ตอบครั้งแรกได้แต้มครั้งเดียว) */
     wishOn: true,
     xpWish: 20,
+    /* 6B-41 ห้องพักผ่อน (ทั้งโรงเรียน): แชท 06:00–20:00 · ปาร์ตี้ต้องออนไลน์ ≥ 3 คน ได้แต้มวันละครั้ง */
+    loungeOn: true,
+    chatFrom: 360,
+    chatTo: 1200,
+    xpParty: 20,
+    partyMin: 3,
+    /* 6B-48 ประลองน้อง (สู้สดในห้องพักผ่อน) */
+    batOn: true,
     dustFrom: 4,
     dustLat: 13.746,
     dustLng: 100.518,
@@ -327,6 +342,13 @@ var FQ = (function () {
     { lv: 9, icon: '🌌', title: 'ผู้พิทักษ์กาแล็กซี', arc: 3 },
     { lv: 10, icon: '🏆', title: 'แชมป์ตำนานแห่งจักรวาล', arc: 4 }
   ];
+  /* 6B-43 เลื่อนระดับได้เหรียญ: Lv.2 = 20 … Lv.10 = 100 (นับรวมทุกระดับที่ผ่านมา เด็กที่ระดับสูงอยู่แล้วได้ย้อนหลัง) */
+  var RANKCOIN = 10;
+  function rankCoin(lv) { return lv >= 2 ? RANKCOIN * lv : 0; }
+  function setRankCoin(n) { RANKCOIN = Math.max(0, Number(n) || 0); } /* ใช้ในชุดทดสอบเก่าที่คิดเหรียญ = แต้ม */
+  function rankCoins(lv) { lv = Math.max(1, Math.min(10, Math.round(Number(lv) || 1))); var s = 0; for (var l = 2; l <= lv; l++) s += rankCoin(l); return s; }
+  /* เหรียญทั้งหมดที่ได้ = แต้มรวม + รางวัลเลื่อนระดับ (ยังไม่หักที่ใช้ไป) */
+  function wallet(xp) { return (Number(xp && xp.total) || 0) + rankCoins(xp && xp.level ? xp.level.lv : 1); }
   var ARCS = { 1: '🏟️ ภาค 1 สนามกีฬา', 2: '⚡ ภาค 2 ปลุกพลังธาตุ', 3: '🚀 ภาค 3 ทะยานสู่อวกาศ', 4: '👑 ตำนาน' };
 
   var BADGE_ICONS = ['🥉', '🥈', '🥇', '💎', '👑'];
@@ -545,6 +567,12 @@ var FQ = (function () {
       xpDust: intOr(raw.xpDust, DEFAULTS.xpDust, 0, 1000),
       wishOn: (raw.wishOn === undefined || raw.wishOn === null || String(raw.wishOn).trim() === '') ? DEFAULTS.wishOn : (yes(raw.wishOn) || /^เปิด/.test(String(raw.wishOn).trim())),
       xpWish: intOr(raw.xpWish, DEFAULTS.xpWish, 0, 1000),
+      loungeOn: (raw.loungeOn === undefined || raw.loungeOn === null || String(raw.loungeOn).trim() === '') ? DEFAULTS.loungeOn : (yes(raw.loungeOn) || /^เปิด/.test(String(raw.loungeOn).trim())),
+      chatFrom: minOfDay(raw.chatFrom, DEFAULTS.chatFrom),
+      chatTo: minOfDay(raw.chatTo, DEFAULTS.chatTo),
+      xpParty: intOr(raw.xpParty, DEFAULTS.xpParty, 0, 1000),
+      partyMin: intOr(raw.partyMin, DEFAULTS.partyMin, 2, 50),
+      batOn: (raw.batOn === undefined || raw.batOn === null || String(raw.batOn).trim() === '') ? DEFAULTS.batOn : (yes(raw.batOn) || /^เปิด/.test(String(raw.batOn).trim())),
       xpStreak3: intOr(raw.xpStreak3, DEFAULTS.xpStreak3, 0, 1000),
       xpStreak7: intOr(raw.xpStreak7, DEFAULTS.xpStreak7, 0, 1000),
       streakRest: intOr(raw.streakRest, DEFAULTS.streakRest, 0, 3),
@@ -710,7 +738,7 @@ var FQ = (function () {
    * o = { logs, done (ของเด็กคนนี้), start, weeks, settings, today } */
   function xpLedger(o) {
     var s = o.settings, start = o.start, today = o.today, weeks = o.weeks || 8;
-    var by = {}, parts = { minutes: 0, stars: 0, missions: 0, streak: 0, badges: 0, goal: 0, quiz: 0, event: 0, clip: 0, dust: 0, wish: 0 };
+    var by = {}, parts = { minutes: 0, stars: 0, missions: 0, streak: 0, badges: 0, goal: 0, quiz: 0, event: 0, clip: 0, dust: 0, wish: 0, party: 0 };
     var streak = { current: 0, best: 0, today: false }, badges = [], active = 0;
     function give(d, k, v) { if (!v) return; by[d] = (by[d] || 0) + v; parts[k] += v; }
     if (!start || today < start) return { total: 0, parts: parts, byDate: by, streak: streak, activeDays: 0, badges: badges, goals: [], totals: {}, eventsDone: [], clipCount: 0, dustCount: 0 };
@@ -771,6 +799,13 @@ var FQ = (function () {
       if (!wishAt || x.date < wishAt) wishAt = x.date;
     });
     if (wishAt) give(wishAt, 'wish', s.xpWish);
+    /* 6B-41 ปาร์ตี้ห้องพักผ่อน: ได้แต้มวันละครั้ง */
+    var partyDay = {};
+    (o.extra || []).forEach(function (x) {
+      if (x.kind !== 'party' || x.check === 'ไม่นับ' || !x.date || x.date < start || x.date > today || partyDay[x.date]) return;
+      partyDay[x.date] = 1;
+      give(x.date, 'party', s.xpParty);
+    });
     /* อีเวนต์: ทำครบทุกภารกิจ ได้แต้มในวันที่ครบ + สติกเกอร์รุ่นพิเศษ */
     var eventsDone = [];
     (o.events || []).forEach(function (ev) {
@@ -800,7 +835,7 @@ var FQ = (function () {
     }
     streak = { current: cur, best: best, today: !!(totals[today] && totals[today].counted > 0) };
     return {
-      total: parts.minutes + parts.stars + parts.missions + parts.streak + parts.badges + parts.goal + parts.quiz + parts.event + parts.clip + parts.dust + parts.wish,
+      total: parts.minutes + parts.stars + parts.missions + parts.streak + parts.badges + parts.goal + parts.quiz + parts.event + parts.clip + parts.dust + parts.wish + parts.party,
       parts: parts, byDate: by, streak: streak, activeDays: active, badges: badges, goals: goals, totals: totals, eventsDone: eventsDone,
       clipCount: clipCount, dustCount: dustCount
     };
@@ -1324,6 +1359,7 @@ var FQ = (function () {
       list.forEach(function (p, i) { ranks[p.sid] = [+a, i + 1, p.week, list.length]; });
       out[a] = list.slice(0, s.leagueSize).map(function (p, i) {
         var e = { c: p.sid, k: p.card || '', n: p.name, r: p.classId, x: p.week, l: p.lv, o: p.outfit || '', cl: p.color || '' };
+        if (p.kid) e.kd = p.kid; /* 6B-44 ตัวละครนักเรียน (ยังไม่สร้าง = ใช้น้องขยับเหมือนเดิม) */
         if (i < 3 && p.ph) e.pk = p.ph; /* 6B-38 แท่น 3 อันดับแรก: รหัสรูปจริงที่ครูอนุมัติแล้ว */
         return e;
       });
@@ -1347,7 +1383,7 @@ var FQ = (function () {
     var ws = addDays(today, -weekdayIdx(today)), leagues = {};
     Object.keys(ARCS).forEach(function (a) {
       leagues[a] = ((b.leagues || {})[a] || []).map(function (e, i) {
-        return { rank: i + 1, name: e.n, classId: e.r, xp: e.x, lv: e.l, me: e.c === student.code, card: e.k || '', outfit: e.o || 'sport', color: e.cl || 'violet', pk: i < 3 && e.pk ? e.pk : '' };
+        return { rank: i + 1, name: e.n, classId: e.r, xp: e.x, lv: e.l, me: e.c === student.code, card: e.k || '', outfit: e.o || 'sport', color: e.cl || 'violet', pk: i < 3 && e.pk ? e.pk : '', kid: e.kd || '' };
       });
     });
     var arc = rank && rank[0] ? rank[0] : lvNow.arc;
@@ -1733,7 +1769,7 @@ var FQ = (function () {
   /* 6B-39 ป๊อปอัป สิ่งที่อยากได้ (ช่วงทดลองแอป) เลือกได้หลายอย่าง + พิมพ์เล่าเพิ่มได้ ครูเห็นคนเดียวในแท็บ สิ่งที่อยากได้ */
   var WISHES = [
     { id: 'house', icon: '🏠', label: 'บ้านของฉัน' }, { id: 'pet', icon: '🐾', label: 'สัตว์เลี้ยงตัวใหม่' },
-    { id: 'wear', icon: '👕', label: 'ของแต่งตัวเพิ่ม' }, { id: 'center', icon: '🏟️', label: 'ของในศูนย์ฝึกเพิ่ม' },
+    { id: 'wear', icon: '👕', label: 'ของแต่งตัวเพิ่ม' }, { id: 'center', icon: '🏠', label: 'ของในบ้านเพิ่ม' },
     { id: 'mission', icon: '🎯', label: 'ภารกิจใหม่ ๆ' }, { id: 'game', icon: '🎮', label: 'มินิเกม' },
     { id: 'friend', icon: '🤝', label: 'เล่นกับเพื่อนได้มากขึ้น' }, { id: 'other', icon: '✨', label: 'อย่างอื่น (พิมพ์บอกครู)' }
   ];
@@ -1769,6 +1805,70 @@ var FQ = (function () {
         kind: 'wish', wants: ids, xpGained: xa.total - xb.total, levelUp: levelUp(xb.level, xa.level, s), badge: badgeGained(xb, xa),
         stickers: stickersGained(xb, xa), events: eventGained(xb, xa)
       }
+    };
+  }
+
+  /* ===== 6B-41 ห้องพักผ่อน (ทั้งโรงเรียน): แชทพิมพ์อิสระ + เห็นเพื่อนออนไลน์ + ปาร์ตี้ร่วมกัน =====
+   * กันภัย: กรองคำไม่สุภาพ · บล็อกเบอร์/ลิงก์/ไอดี · ชื่อเล่นหรือ เลขที่ เท่านั้น · ครูอ่านย้อนหลัง ลบ และปิดแชทรายคนได้ */
+  var LOUNGE = { onlineMs: 75000, beatMs: 30000, keepMsgs: 60, textMax: 100, gapMs: 4000, dayMax: 80, partyMs: 60000, partyGapMs: 60000 };
+  var CHAT_BAD = ['ควย', 'เหี้ย', 'เหี่ย', 'สัส', 'ไอ้สัตว์', 'อีสัตว์', 'สัตว์นรก', 'เย็ด', 'เงี่ยน', 'ดอกทอง', 'อีดอก', 'กะหรี่', 'ระยำ', 'จัญไร',
+    'ฉิบหาย', 'ชิบหาย', 'เชี่ย', 'เชี้ย', 'ส้นตีน', 'สันดาน', 'ไอ้เวร', 'อีเวร', 'พ่อมึง', 'แม่มึง', 'หน้าหี', 'ชาติหมา', 'อีช้าง', 'ไอ้ควาย', 'อีควาย',
+    'fuck', 'fck', 'shit', 'bitch', 'dick', 'pussy', 'asshole', 'wtf', 'stfu', 'porn', 'sex'];
+  /* คำสั้นที่อาจอยู่ในคำปกติ: ตัดคำปกติที่รู้จักออกก่อนแล้วค่อยหา */
+  var CHAT_SOFT = ['หี', 'ห่า', 'สัด', 'กู', 'มึง', 'แม่ง'];
+  var CHAT_OK = ['หีบ', 'ห่าง', 'ห่าน', 'ห่าม', 'สัดส่วน', 'กูเกิล', 'กูรู', 'แม่งาน', 'แม่งู'];
+  var CHAT_CONTACT = ['ไลน์', 'ไอดีไลน์', 'ไอจี', 'ติ๊กต็อก', 'ติ๊กต๊อก', 'เฟสบุ๊ก', 'เฟสบุ๊ค', 'เฟซบุ๊ก', 'เฟซบุ๊ค', 'ดิสคอร์ด', 'ที่อยู่บ้าน', 'บ้านเลขที่', 'เบอร์โทร', 'เบอร์มือถือ'];
+  function minOfDay(v, def) {
+    if (v && typeof v === 'object' && typeof v.getHours === 'function') return v.getHours() * 60 + v.getMinutes();
+    var m = /^\s*(\d{1,2})\s*[:.]\s*(\d{2})/.exec(String(v == null ? '' : v));
+    if (!m) return def;
+    var h = Number(m[1]), mi = Number(m[2]);
+    return h <= 24 && mi < 60 ? Math.min(1440, h * 60 + mi) : def;
+  }
+  function hhmm(min) { var h = Math.floor(min / 60), m = min % 60; return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m; }
+  function chatOpenAt(s, min) {
+    var a = s.chatFrom, b = s.chatTo;
+    if (a === b) return true;
+    return a < b ? (min >= a && min < b) : (min >= a || min < b);
+  }
+  function chatNorm(t) {
+    return String(t || '').toLowerCase().replace(/เเ/g, 'แ').replace(/[​-‍﻿]/g, '')
+      .replace(/[\s.\-_*~!@#$%^&()+=\[\]{}|\\:;"'<>,?\/·…0-9๐-๙]+/g, '').replace(/(.)\1+/g, '$1');
+  }
+  function chatClean(raw) { return String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, LOUNGE.textMax); }
+  /* ตรวจข้อความแชท: { ok, text } หรือ fail BAD (คำไม่สุภาพ) / CONTACT (เบอร์ ลิงก์ ไอดี) / EMPTY */
+  function chatCheck(raw) {
+    var text = chatClean(raw);
+    if (!text) return fail('พิมพ์ข้อความก่อนนะ', 'EMPTY');
+    var n = chatNorm(text), i;
+    for (i = 0; i < CHAT_BAD.length; i++) if (n.indexOf(chatNorm(CHAT_BAD[i])) >= 0) return fail('ข้อความนี้มีคำไม่สุภาพ ลองพิมพ์ใหม่นะ 🙂', 'BAD');
+    var soft = n;
+    CHAT_OK.forEach(function (w) { soft = soft.split(chatNorm(w)).join('|'); });
+    for (i = 0; i < CHAT_SOFT.length; i++) if (soft.indexOf(CHAT_SOFT[i]) >= 0) return fail('ข้อความนี้มีคำไม่สุภาพ ลองพิมพ์ใหม่นะ 🙂', 'BAD');
+    var digits = text.replace(/[๐-๙]/g, function (d) { return String('๐๑๒๓๔๕๖๗๘๙'.indexOf(d)); }).replace(/[\s\-.()]+/g, '');
+    var contact = /\d{6,}/.test(digits) || /https?:|www\.|\.(com|net|org|co|th|me|ly|gg|io|app|link)\b/i.test(text) || /@\s*[a-z0-9_]/i.test(text) ||
+      /\b(line|ig|fb|tiktok|facebook|instagram|discord|telegram|messenger)\b/i.test(text) ||
+      CHAT_CONTACT.some(function (w) { return n.indexOf(chatNorm(w)) >= 0; });
+    if (contact) return fail('ห้ามบอกเบอร์โทร ลิงก์ ไอดี หรือที่อยู่ในแชทนะ เพื่อความปลอดภัย 🔒', 'CONTACT');
+    return { ok: true, text: text };
+  }
+  /* ชื่อที่เพื่อนเห็นในห้องพักผ่อน: ชื่อเล่น หรือ เลขที่ n + ห้อง + ชุดตัวการ์ตูน (ไม่มีชื่อจริง) */
+  function loungeWho(st) {
+    var o = findIn(PROFILE.outfits, st.outfit) || PROFILE.outfits[0], c = findIn(PROFILE.colors, st.color) || PROFILE.colors[0];
+    return { n: st.nick || ('เลขที่ ' + (st.no || '?')), r: st.classId || '', o: o.id, c: c.id };
+  }
+  /* ได้แต้มปาร์ตี้ o.entry = { party } (หลังบ้านตรวจแล้วว่าปาร์ตี้กำลังเล่นอยู่และเด็กออนไลน์) วันละครั้ง */
+  function planParty(o) {
+    var s = o.settings, today = o.todayKey, e = o.entry || {};
+    if (!s.loungeOn) return fail('ตอนนี้ครูปิดห้องพักผ่อนไว้', 'OFF');
+    var mine = mineOf(o.logs, o.klass, o.student), doneMine = missionsOf(o.done, o.student), more = moreOf(o);
+    if (more.extra.some(function (x) { return x.kind === 'party' && x.date === today && x.check !== 'ไม่นับ'; })) return fail('วันนี้ได้แต้มปาร์ตี้แล้ว สนุกต่อได้เลย 🎉', 'DONE');
+    var rec = { id: o.id, date: today, classId: o.klass.id, code: o.student.code, kind: 'party', ref: String(e.party || '').slice(0, 40), text: '', answer: -1, ok: true, check: '', row: 0 };
+    var xb = xpStatus(mine, doneMine, o.klass, s, today, more);
+    var xa = xpStatus(mine, doneMine, o.klass, s, today, { extra: more.extra.concat([rec]), events: more.events });
+    return {
+      ok: true, rec: rec,
+      result: { kind: 'party', xpGained: xa.total - xb.total, levelUp: levelUp(xb.level, xa.level, s), badge: badgeGained(xb, xa), stickers: stickersGained(xb, xa), events: eventGained(xb, xa) }
     };
   }
 
@@ -2016,8 +2116,8 @@ var FQ = (function () {
     ex = ex || {};
     var total = Number(xp && xp.total) || 0, lv = xp && xp.level ? xp.level.lv : 1, spent = gameSpent(L), nx = gameNext(lv), n = gameSize(lv), ps = Number(ex.petSpent) || 0;
     return {
-      coins: Math.max(0, total - spent - ps), total: total, spent: spent, petSpent: ps, lv: lv, open: n, size: Math.max(n, gameExtent(L)),
-      pet: petView(ex.pet, lv, ex.today, true), petCat: petCatalog(),
+      coins: Math.max(0, wallet(xp) - spent - ps), total: total, spent: spent, petSpent: ps, lv: lv, open: n, size: Math.max(n, gameExtent(L)),
+      pet: petView(ex.pet, lv, ex.today, true, total), petCat: petCatalog(),
       next: nx ? { lv: nx.lv, n: nx.n } : null, cells: L, stars: gameStars(L), likes: Number(likes) || 0,
       likesPerDay: GAME.likesPerDay,
       items: GAME.items.map(function (it) { return { id: it.id, icon: it.icon, label: it.label, kind: it.kind, cost: it.cost.slice(), lv: it.lv, tile: it.tile }; })
@@ -2029,7 +2129,7 @@ var FQ = (function () {
   function planGame(o) {
     var L = gameParse(o.layout).map(function (x) { return x.slice(); });
     var lv = o.xp && o.xp.level ? o.xp.level.lv : 1, n = gameSize(lv), nx = gameNext(lv);
-    var coins = (Number(o.xp && o.xp.total) || 0) - gameSpent(L) - (Number(o.petSpent) || 0);
+    var coins = wallet(o.xp) - gameSpent(L) - (Number(o.petSpent) || 0);
     var p = Number(o.p), i = gameAt(L, p), op = String(o.op || ''), res = { op: op, p: p };
     if (!gameCell(p)) return fail('ไม่พบช่องนี้', 'BAD');
     var short = function (cost) { return fail('เหรียญยังไม่พอ ขาดอีก ' + (cost - Math.max(0, coins)) + ' เหรียญ ไปทำภารกิจเก็บแต้มเพิ่มนะ', 'COINS'); };
@@ -2088,8 +2188,8 @@ var FQ = (function () {
   }
   function planLike(o) {
     var g = likesGiven(o.given, o.today);
-    if (o.me === o.target) return fail('กดถูกใจศูนย์ฝึกของตัวเองไม่ได้นะ', 'SELF');
-    if (g.indexOf(o.target) >= 0) return fail('วันนี้กดถูกใจศูนย์ฝึกนี้แล้ว พรุ่งนี้กดใหม่ได้', 'DONE');
+    if (o.me === o.target) return fail('กดถูกใจบ้านของตัวเองไม่ได้นะ', 'SELF');
+    if (g.indexOf(o.target) >= 0) return fail('วันนี้กดถูกใจบ้านนี้แล้ว พรุ่งนี้กดใหม่ได้', 'DONE');
     if (g.length >= CENTER.likesPerDay) return fail('วันนี้กดถูกใจครบ ' + CENTER.likesPerDay + ' ครั้งแล้ว พรุ่งนี้กดใหม่ได้', 'LIMIT');
     g.push(o.target);
     return { ok: true, given: JSON.stringify({ d: o.today, to: g }), left: CENTER.likesPerDay - g.length };
@@ -2136,7 +2236,8 @@ var FQ = (function () {
 
 
   /* ---------- 6B-23 ศูนย์ฝึกแบบใหม่: ปุ่มอัปเกรดปุ่มเดียว (ระดับศูนย์ฝึก) ----------
-   * ฉากเดียวตลอด 5 ชิ้น (ยิม อัฒจันทร์ ลู่วิ่ง สนามบอล สระว่ายน้ำ) ชิ้นละ 5 ขั้น
+   * 6B-58: หน้าจอเรียกว่า "บ้านของฉัน" (ชีต/ชื่อตัวแปรยังเป็นศูนย์ฝึกเดิม ข้อมูลเด็กอยู่ครบ)
+   * ฉากเดียวตลอด 5 ชิ้น (ห้องนั่งเล่น ห้องนอน ครัว หน้าบ้าน สวน · id เดิม gym stand track field pool) ชิ้นละ 5 ขั้น
    * ระดับ 0 = ลานโล่ง · กดอัปเกรด 1 ครั้ง = ขึ้น 1 ระดับ ได้ของเพิ่ม 1 อย่างตามลำดับที่กำหนด:
    *   ทุกชิ้นขึ้นขั้น 1 ก่อน (ลู่วิ่ง → สนามบอล → อัฒจันทร์ → ยิม → สระ) แล้วค่อยขั้น 2 … ถึงขั้น 5
    * ระดับ 25 = ศูนย์ฝึกเต็ม ได้ถ้วย 1 ใบ · ระดับ 26–50 ของประดับธีมทอง · 51–75 เพชร · สายรุ้ง · ทับทิม · มรกต · วนกลับทอง
@@ -2145,11 +2246,11 @@ var FQ = (function () {
    * เหรียญ = แต้มรวม − ราคาทุกระดับที่อัปแล้ว − เหรียญที่ใช้กับน้องคู่หู */
   var CENTER = {
     parts: [
-      { id: 'gym', icon: '🏋️', label: 'ยิม' },
-      { id: 'stand', icon: '🏟️', label: 'อัฒจันทร์' },
-      { id: 'track', icon: '🏃', label: 'ลู่วิ่ง' },
-      { id: 'field', icon: '⚽', label: 'สนามบอล' },
-      { id: 'pool', icon: '🏊', label: 'สระว่ายน้ำ' }
+      { id: 'gym', icon: '🛋️', label: 'ห้องนั่งเล่น' },
+      { id: 'stand', icon: '🛏️', label: 'ห้องนอน' },
+      { id: 'track', icon: '🍳', label: 'ครัว' },
+      { id: 'field', icon: '🚪', label: 'หน้าบ้าน' },
+      { id: 'pool', icon: '🌳', label: 'สวน' }
     ],
     order: ['track', 'field', 'stand', 'gym', 'pool'],
     steps: 5,
@@ -2160,18 +2261,19 @@ var FQ = (function () {
     themes: ['ทอง', 'เพชร', 'สายรุ้ง', 'ทับทิม', 'มรกต'],
     /* สิ่งที่ได้ในแต่ละขั้น (รอบแรก) และของประดับแต่ละช่อง (รอบพิเศษ) */
     names: {
-      track: ['ลู่วิ่งดิน', 'ลู่ยางสีแดง', 'ลู่ 4 เลน + เส้นออกตัว', 'เส้นชัย + รั้วกระโดด', 'ซุ้มเส้นชัย + ธงรอบลู่'],
-      field: ['สนามหญ้า + ลูกบอล', 'ประตูฟุตบอล', 'เส้นสนาม', 'หญ้าลายทาง + ตาข่ายประตู', 'นักฟุตบอลลงสนาม'],
-      stand: ['ม้านั่งไม้', 'อัฒจันทร์เหล็ก 3 แถว', 'อัฒจันทร์ 4 แถว + คนดู', 'หลังคา + ธงห้อย', 'ป้ายคะแนน + ไฟสนาม'],
-      gym: ['เต็นท์ยิม + ดัมเบล', 'บ้านไม้ยิม', 'อาคารยิม', 'ยิม 2 ชั้น', 'ดัมเบลยักษ์บนหลังคา + ธง'],
-      pool: ['สระเป่าลม + เป็ดยาง', 'สระว่ายน้ำเล็ก', 'สระใหญ่ + ทุ่นแบ่งลู่', 'สไลเดอร์', 'แป้นกระโดด + ร่ม + เก้าอี้']
+      track: ['เคาน์เตอร์ + เตา', 'ตู้เย็น', 'โต๊ะกินข้าว + เคาน์เตอร์กลาง', 'ตะกร้าผลไม้', 'ตู้แขวนผนัง'],
+      field: ['ทางเดินหิน', 'บันไดขึ้นบ้าน', 'โคมไฟสวน', 'ป้ายไม้', 'ซุ้มดอกไม้'],
+      stand: ['เตียงผ้าห่มลายดาว + พรม', 'โต๊ะข้างเตียง + โคมไฟ', 'ตู้เสื้อผ้า', 'โต๊ะอ่านหนังสือ', 'กรอบรูปติดผนัง'],
+      gym: ['โซฟา + พรม + โต๊ะกลาง', 'เบาะนั่ง + กระถางต้นไม้', 'ทีวี + ชั้นหนังสือ', 'เสื่อโยคะ', 'เตาผิง + หน้าต่าง + กรอบรูป'],
+      pool: ['แปลงดอกไม้รอบบ้าน', 'น้ำพุ', 'ระเบียงไม้ + ร่ม + เก้าอี้อาบแดด', 'แปลงดอกไม้หน้าสวน', 'กระบะดอกไม้ใต้ต้นไม้']
     },
+    /* 6B-58 บ้านของฉัน: รอบพิเศษ ของชิ้นที่ k เปลี่ยนเป็นสีธีมรอบนั้น */
     deco: {
-      track: ['เส้นลู่', 'ขอบลู่', 'ซุ้มเส้นชัย', 'ธงรอบลู่', 'ประกายรอบลู่'],
-      field: ['เส้นสนาม', 'เสาประตู', 'วงกลางสนาม', 'ธงมุมสนาม', 'ถ้วยกลางสนาม'],
-      stand: ['หลังคาอัฒจันทร์', 'ธงห้อย', 'กรอบป้ายคะแนน', 'ธงบนหลังคา', 'มงกุฎบนป้ายคะแนน'],
-      gym: ['ขอบหลังคายิม', 'ป้ายชื่อยิม', 'ดัมเบลยักษ์', 'ธงยิม', 'มงกุฎบนยิม'],
-      pool: ['ขอบสระ', 'สไลเดอร์', 'ร่มริมสระ', 'แป้นกระโดด', 'น้ำพุในสระ']
+      track: ['เคาน์เตอร์ + เตา', 'ตู้เย็น', 'โต๊ะกินข้าว', 'ตะกร้าผลไม้', 'ตู้แขวนผนัง'],
+      field: ['ทางเดินหิน', 'บันได', 'โคมไฟสวน', 'ป้ายไม้', 'ซุ้มดอกไม้'],
+      stand: ['เตียง', 'โคมไฟข้างเตียง', 'ตู้เสื้อผ้า', 'โต๊ะอ่านหนังสือ', 'กรอบรูป'],
+      gym: ['โซฟา', 'เบาะนั่ง', 'ทีวี', 'เสื่อโยคะ', 'เตาผิง'],
+      pool: ['แปลงดอกไม้', 'น้ำพุ', 'ระเบียงไม้', 'แปลงดอกไม้หน้าสวน', 'กระบะดอกไม้']
     },
     likesPerDay: 5, /* 6B-39: ส่งใจ (กดถูกใจ) ได้วันละ 5 ครั้ง (เดิม 3) เพื่อนคนเดิมวันละครั้ง */
     gotKeep: 20, gotDays: 14, /* จำคนที่กดถูกใจ 20 ครั้งล่าสุด แจ้งเจ้าของศูนย์ฝึกเฉพาะ 14 วันล่าสุด */
@@ -2228,7 +2330,7 @@ var FQ = (function () {
     var a = centerAt(lv), n = CENTER.order.length, stage = Math.floor(a.k / n), id = CENTER.order[a.k % n], p = null;
     CENTER.parts.forEach(function (q) { if (q.id === id) p = q; });
     return { level: lv + 1, r: a.r, part: id, icon: p.icon, label: p.label, stage: stage + 1, cost: centerCost(a.r, stage), deco: a.r >= 1,
-      name: a.r >= 1 ? CENTER.deco[id][stage] + 'ชุด' + centerTheme(a.r) : CENTER.names[id][stage] };
+      name: a.r >= 1 ? CENTER.deco[id][stage] + ' ชุด' + centerTheme(a.r) : CENTER.names[id][stage] };
   }
   /* เหรียญที่ใช้สร้างไปแล้ว: ระดับก่อน pb คิดราคาเดิม ระดับหลังจากนั้นคิดราคาใหม่ */
   function centerSpent(c) {
@@ -2273,21 +2375,21 @@ var FQ = (function () {
     var total = Number(xp && xp.total) || 0, plv = xp && xp.level ? xp.level.lv : 1, spent = centerSpent(c), ps = Number(ex.petSpent) || 0, b = centerBrief(c), left = 0;
     for (var i = b.done; i < CENTER_N; i++) left += centerCost(b.r, Math.floor(i / CENTER.order.length));
     return {
-      v: 3, coins: Math.max(0, total - spent - ps), total: total, spent: spent, petSpent: ps, lv: plv,
+      v: 3, coins: Math.max(0, wallet(xp) - spent - ps), total: total, spent: spent, petSpent: ps, lv: plv, rankCoins: rankCoins(plv), rankNext: plv < 10 ? rankCoin(plv + 1) : 0,
       level: b.level, r: b.r, s: b.s, done: b.done, need: b.need, trophies: b.r, round: centerRoundName(b.r), nextRound: centerRoundName(b.r + 1), theme: centerTheme(b.r),
       next: c.lv < centerMax() ? centerNext(c.lv) : null, left: left, roundCost: centerRoundCost(b.r),
       parts: CENTER.parts.map(function (p, j) { return { id: p.id, icon: p.icon, label: p.label, s: b.s[j], max: CENTER.steps }; }),
       likes: Number(likes) || 0, likesPerDay: CENTER.likesPerDay,
       likedBy: heartsOf(ex.got, ex.now), sign: signText(ex.sign), signs: CENTER.signs, /* 6B-39 ใครกดถูกใจล่าสุด + ป้ายต้อนรับ */
-      pet: petView(ex.pet, plv, ex.today, true), petCat: petCatalog()
+      pet: petView(ex.pet, plv, ex.today, true, total), petCat: petCatalog()
     };
   }
   /* อัปเกรด 1 ระดับ o = { data, xp, petSpent, op: 'up' } ครบรอบ (ทุก 25 ระดับ) = ได้ถ้วย */
   function planCenter(o) {
     var c = centerParse(o.data), op = String(o.op || '');
-    var coins = (Number(o.xp && o.xp.total) || 0) - centerSpent(c) - (Number(o.petSpent) || 0);
+    var coins = wallet(o.xp) - centerSpent(c) - (Number(o.petSpent) || 0);
     if (op !== 'up') return fail('ไม่รู้จักคำสั่งนี้', 'BAD');
-    if (c.lv >= centerMax()) return fail('ศูนย์ฝึกระดับสูงสุดแล้ว เก่งมาก!', 'MAX');
+    if (c.lv >= centerMax()) return fail('บ้านระดับสูงสุดแล้ว เก่งมาก!', 'MAX');
     var nx = centerNext(c.lv);
     if (coins < nx.cost) return fail('เหรียญยังไม่พอ ขาดอีก ' + (nx.cost - Math.max(0, coins)) + ' เหรียญ ไปทำภารกิจเก็บแต้มเพิ่มนะ', 'COINS');
     var lv = c.lv + 1, res = { level: lv, part: nx.part, stage: nx.stage, name: nx.name, deco: nx.deco, paid: nx.cost, r: nx.r };
@@ -2425,7 +2527,12 @@ var FQ = (function () {
       { id: 'pakama', slot: 'neck', label: 'ผ้าขาวม้า', cost: 25, th: 'thai' }, { id: 'malai', slot: 'neck', label: 'พวงมาลัย', cost: 30, th: 'thai' },
       { id: 'cape', slot: 'back', label: 'ผ้าคลุมฮีโร่', cost: 50 }, { id: 'angel', slot: 'back', label: 'ปีกนางฟ้า', cost: 60 },
       { id: 'butterfly', slot: 'back', label: 'ปีกผีเสื้อ', cost: 60 }, { id: 'bag', slot: 'back', label: 'กระเป๋าเป้', cost: 40 },
-      { id: 'umbrella', slot: 'back', label: 'ร่มบ่อสร้าง', cost: 50, th: 'thai' }
+      { id: 'umbrella', slot: 'back', label: 'ร่มบ่อสร้าง', cost: 50, th: 'thai' },
+      /* 6B-50 ของแต่งน้องระดับพิเศษ: 2 หายาก · 3 เทพ · 4 ตำนาน (มีเอฟเฟกต์) */
+      { id: 'wizard', slot: 'hat', label: 'หมวกพ่อมดน้อย', cost: 60, tier: 2 }, { id: 'phalo', slot: 'hat', label: 'รัศมีเทพ', cost: 150, tier: 3 }, { id: 'pcrown', slot: 'hat', label: 'มงกุฎจักรวาล', cost: 350, tier: 4 },
+      { id: 'heartglass', slot: 'face', label: 'แว่นหัวใจ', cost: 50, tier: 2 }, { id: 'cyber', slot: 'face', label: 'แว่นเลเซอร์ไซเบอร์', cost: 150, tier: 3 }, { id: 'ptiger', slot: 'face', label: 'หน้ากากพยัคฆ์ทอง', cost: 330, tier: 4 },
+      { id: 'goldbow', slot: 'neck', label: 'โบว์ริบบิ้นทอง', cost: 50, tier: 2 }, { id: 'olymedal', slot: 'neck', label: 'เหรียญทองโอลิมปิก', cost: 150, tier: 3 }, { id: 'aurora', slot: 'neck', label: 'สร้อยเพชรแสงเหนือ', cost: 320, tier: 4 },
+      { id: 'beewing', slot: 'back', label: 'ปีกผึ้งน้อย', cost: 60, tier: 2 }, { id: 'pgodwing', slot: 'back', label: 'ปีกเทพทองคำ', cost: 180, tier: 3 }, { id: 'dragonwing', slot: 'back', label: 'ปีกมังกรเพลิง', cost: 400, tier: 4 }
     ],
     slots: ['hat', 'face', 'neck', 'back'],
     names: ['โทโต้', 'ปุยฝ้าย', 'ข้าวปั้น', 'มะลิ', 'ส้มโอ', 'บัวลอย', 'โมจิ', 'ถั่วแดง', 'ขนมปัง', 'น้ำตาล', 'ทองคำ', 'ฟ้าใส', 'ลูกชิ้น', 'เต้าหู้', 'มะปราง',
@@ -2451,10 +2558,13 @@ var FQ = (function () {
       sp: s.id, name: String(name || '').trim().slice(0, 30), own: own, wear: wear,
       fed: x.fed && x.fed.d ? { d: String(x.fed.d), n: Math.max(0, Math.round(Number(x.fed.n) || 0)), last: petSnack(x.fed.last) ? x.fed.last : '' } : { d: '', n: 0, last: '' },
       rolls: Math.max(0, Math.round(Number(x.rolls) || 0)), rollDay: String(x.rollDay || ''), rollN: x.rollN != null ? Math.max(0, Math.round(Number(x.rollN) || 0)) : (x.rollDay ? 1 : 0),
-      egg: x.egg ? 1 : 0, at: String(x.at || ''), nameOk: String(x.nameOk || '')
+      egg: x.egg ? 1 : 0, at: String(x.at || ''), nameOk: String(x.nameOk || ''),
+      /* 6B-42 เลเวลน้อง: b = EXP ตั้งต้น · x0 = แต้มรวมของเด็กตอนเริ่มนับ (ว่าง = น้องตัวเดิมที่ยังไม่ได้ย้ายมาระบบใหม่) · e = EXP จากอาหาร ท่า ปาร์ตี้ */
+      b: Math.max(0, Math.round(Number(x.b) || 0)), x0: x.x0 === undefined || x.x0 === null || x.x0 === '' ? null : Math.max(0, Number(x.x0) || 0), e: Math.max(0, Math.round(Number(x.e) || 0)),
+      td: String(x.td || ''), tn: Math.max(0, Math.round(Number(x.tn) || 0)), pd: String(x.pd || ''), plv: Math.max(0, Math.min(10, Math.round(Number(x.plv) || 0)))
     };
   }
-  function petData(p) { return JSON.stringify({ own: p.own, wear: p.wear, fed: p.fed, rolls: p.rolls, rollDay: p.rollDay || '', rollN: p.rollN || 0, egg: p.egg ? 1 : 0, at: p.at, nameOk: p.nameOk || '' }); }
+  function petData(p) { return JSON.stringify({ own: p.own, wear: p.wear, fed: p.fed, rolls: p.rolls, rollDay: p.rollDay || '', rollN: p.rollN || 0, egg: p.egg ? 1 : 0, at: p.at, nameOk: p.nameOk || '', b: p.b || 0, x0: p.x0 === undefined ? null : p.x0, e: p.e || 0, td: p.td || '', tn: p.tn || 0, pd: p.pd || '', plv: p.plv || 0 }); }
   /* โอกาสของแต่ละตัว (%) = โอกาสรวมของระดับ ÷ จำนวนตัวในระดับ */
   function petChance(sp) {
     var n = PETS.species.filter(function (x) { return x.tier === sp.tier; }).length;
@@ -2468,6 +2578,24 @@ var FQ = (function () {
     return list[list.length - 1];
   }
   function petStage(lv) { lv = lv || 1; return lv >= 10 ? 4 : lv >= 7 ? 3 : lv >= 4 ? 2 : 1; }
+  /* 6B-42: เลเวลของน้องคู่หู (EXP ของน้องเอง Lv.1–10 · ร่างโตที่ Lv.4 7 10)
+   * EXP = ฐาน + ครึ่งหนึ่งของแต้มที่เด็กได้หลังเริ่มนับ + อาหาร 10 + เล่นท่า 2 (วันละ 10 ครั้ง) + ปาร์ตี้ 20 (วันละครั้ง)
+   * เกณฑ์ = ครึ่งหนึ่งของเกณฑ์เลเวลเด็กแบบตั้งต้น · น้องตัวเดิมเริ่มที่เกณฑ์ของเลเวลเด็ก (ไม่มีใครตัวเล็กลง) · ฟักไข่ใบใหม่ = เริ่ม Lv.1 */
+  var PETLV = [0, 100, 350, 750, 1500, 2250, 3250, 4500, 5750, 7000];
+  var PETXP = { feed: 10, trick: 2, trickPerDay: 10, party: 20, share: 0.5 };
+  function petBase(kidLv) { return PETLV[Math.max(1, Math.min(PETLV.length, Math.round(Number(kidLv) || 1))) - 1]; }
+  function petLevel(p, total, kidLv) {
+    if (!p) return null;
+    var exp = p.x0 === null || p.x0 === undefined ? petBase(kidLv) + (p.e || 0) : (p.b || 0) + Math.floor(Math.max(0, (Number(total) || 0) - p.x0) * PETXP.share) + (p.e || 0), lv = 1;
+    while (lv < PETLV.length && exp >= PETLV[lv]) lv++;
+    return { lv: lv, exp: exp, from: PETLV[lv - 1], to: lv < PETLV.length ? PETLV[lv] : null };
+  }
+  /* น้องตัวเดิม: จด EXP ตั้งต้น = เกณฑ์ของเลเวลเด็กตอนนี้ แล้วเริ่มนับแต้มจากตอนนี้ (คืน true ถ้าเพิ่งย้าย) */
+  function petMigrate(p, total, kidLv) {
+    if (!p || (p.x0 !== null && p.x0 !== undefined)) return false;
+    p.b = petBase(kidLv); p.x0 = Number(total) || 0; p.e = p.e || 0;
+    return true;
+  }
   /* ชื่อน้อง: เลือกจากรายชื่อ หรือพิมพ์เอง (ตัวกรองคำแบบเดียวกับชื่อเล่น) */
   function checkPetName(v) {
     var t = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
@@ -2483,33 +2611,556 @@ var FQ = (function () {
     return { ok: true, value: t };
   }
   /* สิ่งที่หน้าเว็บใช้วาดน้อง (ของเพื่อน = ไม่ส่งของที่มี/ขนม) */
-  function petView(p, lv, today, full) {
+  /* total = แต้มรวมของเจ้าของ (ไม่ส่ง = ใช้เลเวลน้องที่จดไว้ล่าสุด ใช้ตอนเพื่อนมาเยี่ยม) */
+  function petView(p, lv, today, full, total) {
     if (!p) return null;
-    var s = petSpecies(p.sp), v = { sp: p.sp, label: s.label, tier: s.tier, name: p.name || s.label, named: !!p.name, stage: petStage(lv), wear: p.wear };
+    var L = total !== undefined && total !== null ? petLevel(p, total, lv) : null, plv = L ? L.lv : (p.plv || lv || 1);
+    var s = petSpecies(p.sp), v = { sp: p.sp, label: s.label, tier: s.tier, name: p.name || s.label, named: !!p.name, stage: petStage(plv), plv: plv, wear: p.wear };
     if (full) {
       v.own = p.own; v.fedToday = p.fed.d === today ? p.fed.n : 0; v.lastSnack = p.fed.d === today ? p.fed.last : ''; v.rolls = p.rolls; v.egg = !!p.egg;
       v.rollsLeft = Math.max(0, PETS.rerollPerDay - (p.rollDay === today ? (p.rollN || 0) : 0)); v.rolledToday = v.rollsLeft <= 0;
+      if (L) { v.exp = L; v.trickLeft = Math.max(0, PETXP.trickPerDay - (p.td === today ? p.tn : 0)); v.partyToday = p.pd === today; }
     }
     return v;
   }
-  function petCatalog() { return { species: PETS.species.map(function (x) { return { id: x.id, label: x.label, tier: x.tier, chance: Math.round(petChance(x) * 100) / 100 }; }), tiers: PETS.tiers, snacks: PETS.snacks, wear: PETS.wear, names: PETS.names, rerollCost: PETS.rerollCost, rerollPerDay: PETS.rerollPerDay, snackCost: PETS.snackCost, snacksPerDay: PETS.snacksPerDay, nameMax: PETS.nameMax }; }
+  function petCatalog() { return { species: PETS.species.map(function (x) { return { id: x.id, label: x.label, tier: x.tier, chance: Math.round(petChance(x) * 100) / 100 }; }), tiers: PETS.tiers, snacks: PETS.snacks, wear: PETS.wear, names: PETS.names, rerollCost: PETS.rerollCost, rerollPerDay: PETS.rerollPerDay, snackCost: PETS.snackCost, snacksPerDay: PETS.snacksPerDay, nameMax: PETS.nameMax, lvXp: PETLV, xpRule: PETXP }; }
+
+
+  /* ===== 6B-44 มินิเกมห้องพักผ่อน: ตอบคำถามสุขภาพ =====
+   * รอบละ 5 ข้อ ตอบถูกข้อละ 2 เหรียญ · เหรียญจากมินิเกมได้ไม่เกินวันละ 30 (เล่นต่อได้ แต่ไม่ได้เหรียญ)
+   * q = คำถาม · c = ตัวเลือก · a = ข้อที่ถูก (เริ่ม 0) · t = เกร็ดสั้น ๆ หลังตอบ */
+  /* 6B-45 เพดานเหรียญมินิเกม: รวมทุกเกมวันละ 100 · รอบละไม่เกิน 10 */
+  var MINI = { cap: 100, round: 10 };
+  var QUIZ_RULE = { n: 5, per: 2, cap: MINI.cap, roundMs: 15 * 60000 };
+  var QUIZ = [
+    { q: 'อาหารหมู่ไหนช่วยสร้างกล้ามเนื้อและซ่อมแซมร่างกาย', c: ['หมู่ 1 นม ไข่ เนื้อสัตว์ ถั่ว', 'หมู่ 2 ข้าว แป้ง', 'หมู่ 5 ไขมัน'], a: 0, t: 'โปรตีนจากนม ไข่ เนื้อสัตว์ ถั่ว ช่วยให้ร่างกายเติบโต' },
+    { q: 'ข้าว แป้ง เผือก มัน อยู่ในอาหารหมู่ที่เท่าไร', c: ['หมู่ 1', 'หมู่ 2', 'หมู่ 4'], a: 1, t: 'หมู่ 2 ให้พลังงาน ทำให้มีแรงเล่นและเรียน' },
+    { q: 'ผักและผลไม้ให้อะไรกับร่างกายเป็นหลัก', c: ['วิตามินและเกลือแร่', 'ไขมัน', 'น้ำตาล'], a: 0, t: 'กินผักผลไม้ทุกวัน ช่วยให้ร่างกายแข็งแรง ขับถ่ายดี' },
+    { q: 'ควรดื่มน้ำเปล่าวันละประมาณกี่แก้ว', c: ['1–2 แก้ว', '6–8 แก้ว', '20 แก้ว'], a: 1, t: 'ดื่มน้ำบ่อย ๆ โดยเฉพาะตอนออกกำลังกายและอากาศร้อน' },
+    { q: 'ขนมแบบไหนควรกินแต่น้อย', c: ['ผลไม้สด', 'ขนมหวานและน้ำอัดลม', 'นมจืด'], a: 1, t: 'น้ำตาลมากทำให้ฟันผุและอ้วนง่าย' },
+    { q: 'นมช่วยให้ร่างกายเป็นอย่างไร', c: ['กระดูกและฟันแข็งแรง', 'ง่วงนอน', 'ตาเสีย'], a: 0, t: 'นมมีแคลเซียม ช่วยให้กระดูกและฟันแข็งแรง' },
+    { q: 'ทำไมควรกินอาหารเช้าทุกวัน', c: ['ไม่สำคัญเลย', 'มีพลังงานเรียนได้ดี', 'ทำให้ง่วง'], a: 1, t: 'อาหารเช้าช่วยให้มีแรงและสมาธิในการเรียน' },
+    { q: 'ก่อนกินอาหารควรทำอะไร', c: ['ล้างมือให้สะอาด', 'วิ่งรอบสนาม', 'นอนพัก'], a: 0, t: 'ล้างมือก่อนกินช่วยลดเชื้อโรคเข้าปาก' },
+    { q: 'แครอทมีวิตามินอะไรช่วยบำรุงสายตา', c: ['วิตามินซี', 'วิตามินเอ', 'วิตามินดี'], a: 1, t: 'ผักสีส้มอย่างแครอทมีวิตามินเอ ช่วยบำรุงสายตา' },
+    { q: 'ส้มและฝรั่งมีวิตามินอะไรมาก', c: ['วิตามินซี', 'วิตามินเค', 'ไขมัน'], a: 0, t: 'วิตามินซีช่วยให้แผลหายไว ไม่เป็นหวัดง่าย' },
+    { q: 'เด็กควรออกกำลังกายหรือขยับร่างกายวันละอย่างน้อยกี่นาที', c: ['10 นาที', '30 นาที', '60 นาที'], a: 2, t: 'เด็กควรขยับร่างกายรวมกันอย่างน้อยวันละ 60 นาที' },
+    { q: 'ก่อนออกกำลังกายควรทำอะไร', c: ['อบอุ่นร่างกาย', 'กินให้อิ่มมาก ๆ', 'นอนหลับ'], a: 0, t: 'อบอุ่นร่างกายช่วยลดการบาดเจ็บ' },
+    { q: 'หลังออกกำลังกายควรทำอะไร', c: ['นอนทันที', 'ยืดเหยียดคลายกล้ามเนื้อ', 'ดื่มน้ำอัดลม'], a: 1, t: 'ยืดเหยียดหลังเล่นช่วยให้กล้ามเนื้อไม่ตึง' },
+    { q: 'ออกกำลังกายแล้ว หัวใจเต้นอย่างไร', c: ['เร็วขึ้น', 'หยุดเต้น', 'ช้าลงมาก'], a: 0, t: 'หัวใจเต้นเร็วขึ้นเพื่อส่งเลือดและออกซิเจนไปให้กล้ามเนื้อ' },
+    { q: 'กิจกรรมไหนช่วยให้หัวใจและปอดแข็งแรง', c: ['ดูทีวีทั้งวัน', 'วิ่งเหยาะ ๆ', 'เล่นเกมมือถือ'], a: 1, t: 'วิ่ง ว่ายน้ำ ปั่นจักรยาน ช่วยให้หัวใจและปอดแข็งแรง' },
+    { q: 'การกระโดดเชือกช่วยเรื่องอะไร', c: ['ความอดทนและการทรงตัว', 'ทำให้ง่วง', 'ทำให้ตาเสีย'], a: 0, t: 'กระโดดเชือกช่วยให้หัวใจแข็งแรงและทรงตัวดี' },
+    { q: 'ออกกำลังกายกลางแดดร้อน ควรทำอย่างไร', c: ['ไม่ต้องดื่มน้ำ', 'ดื่มน้ำบ่อย ๆ และพักในที่ร่ม', 'ใส่เสื้อหนา ๆ'], a: 1, t: 'อากาศร้อนเสียเหงื่อมาก ต้องดื่มน้ำและพักในที่ร่ม' },
+    { q: 'ถ้าเจ็บหรือเวียนหัวตอนออกกำลังกาย ควรทำอย่างไร', c: ['ฝืนเล่นต่อ', 'หยุดพักและบอกครู', 'วิ่งให้เร็วขึ้น'], a: 1, t: 'ฟังร่างกายตัวเอง ถ้าไม่สบายให้หยุดและบอกผู้ใหญ่' },
+    { q: 'ท่าแบบไหนช่วยให้ร่างกายยืดหยุ่น', c: ['ยืดเหยียดกล้ามเนื้อ', 'นั่งนิ่ง ๆ', 'กินขนม'], a: 0, t: 'ยืดเหยียดทุกวันช่วยให้ก้มเงยคล่องตัว' },
+    { q: 'นั่งดูจอนาน ๆ ควรทำอย่างไร', c: ['นั่งได้ทั้งวัน', 'ลุกขยับร่างกายเป็นระยะ', 'ไม่ต้องกะพริบตา'], a: 1, t: 'ลุกขยับทุกชั่วโมง พักสายตาด้วยการมองไกล' },
+    { q: 'เด็กประถมควรนอนวันละกี่ชั่วโมง', c: ['5–6 ชั่วโมง', '9–12 ชั่วโมง', '15–16 ชั่วโมง'], a: 1, t: 'นอนพอช่วยให้ร่างกายเติบโตและเรียนรู้ได้ดี' },
+    { q: 'ก่อนนอนควรทำอย่างไร', c: ['เลิกเล่นมือถือก่อนนอน', 'ดูจอจนหลับ', 'กินขนมหวาน'], a: 0, t: 'แสงจากจอทำให้หลับยาก ควรเลิกเล่นก่อนนอน' },
+    { q: 'นอนหลับพอช่วยเรื่องใด', c: ['ร่างกายเติบโตและจำได้ดี', 'ทำให้ขี้เกียจ', 'ทำให้ป่วย'], a: 0, t: 'ตอนหลับร่างกายซ่อมแซมตัวเองและสมองจัดเก็บความจำ' },
+    { q: 'ควรแปรงฟันวันละกี่ครั้ง', c: ['ไม่ต้องแปรง', 'อย่างน้อยวันละ 2 ครั้ง', 'สัปดาห์ละครั้ง'], a: 1, t: 'แปรงฟันเช้าและก่อนนอน นานอย่างน้อย 2 นาที' },
+    { q: 'ล้างมือให้สะอาดควรถูสบู่นานแค่ไหน', c: ['2 วินาที', 'อย่างน้อย 20 วินาที', '10 นาที'], a: 1, t: 'ถูสบู่ทั่วมือนานพอ ๆ กับร้องเพลงแฮปปี้เบิร์ธเดย์ 2 รอบ' },
+    { q: 'เวลาไอหรือจาม ควรทำอย่างไร', c: ['จามใส่เพื่อน', 'ปิดปากด้วยต้นแขนหรือทิชชู', 'ไม่ต้องปิด'], a: 1, t: 'ปิดปากเวลาไอจาม ช่วยไม่ให้เชื้อโรคแพร่' },
+    { q: 'ควรอาบน้ำวันละกี่ครั้ง', c: ['สัปดาห์ละครั้ง', 'วันละ 2 ครั้ง เช้าและเย็น', 'ไม่ต้องอาบ'], a: 1, t: 'อาบน้ำทุกวันช่วยให้ร่างกายสะอาดสดชื่น' },
+    { q: 'ทำไมต้องตัดเล็บให้สั้นเสมอ', c: ['ป้องกันเชื้อโรคสะสม', 'ให้มือหนัก', 'ไม่มีประโยชน์'], a: 0, t: 'ใต้เล็บยาวเป็นที่สะสมของเชื้อโรค' },
+    { q: 'ใช้แก้วน้ำร่วมกับเพื่อนดีไหม', c: ['ดี ประหยัดแก้ว', 'ไม่ดี อาจติดเชื้อโรค', 'ไม่มีผลอะไร'], a: 1, t: 'ใช้แก้วน้ำของใครของมัน ลดการติดเชื้อ' },
+    { q: 'ข้ามถนนควรข้ามที่ไหน', c: ['ทางม้าลายหรือสะพานลอย', 'ตรงไหนก็ได้', 'หลังรถที่จอดอยู่'], a: 0, t: 'ข้ามที่ทางม้าลาย มองขวา ซ้าย ขวา ก่อนข้าม' },
+    { q: 'ขี่จักรยานควรสวมอะไร', c: ['หมวกกันน็อก', 'แว่นกันแดด', 'รองเท้าแตะ'], a: 0, t: 'หมวกกันน็อกช่วยป้องกันศีรษะเวลาล้ม' },
+    { q: 'ถ้าคนแปลกหน้าชวนไปด้วย ควรทำอย่างไร', c: ['ไปด้วยเลย', 'ปฏิเสธและบอกผู้ใหญ่ที่ไว้ใจ', 'เก็บเป็นความลับ'], a: 1, t: 'ไม่ไปกับคนแปลกหน้า และเล่าให้ผู้ใหญ่ฟังเสมอ' },
+    { q: 'เจ็บป่วยฉุกเฉิน ต้องการรถพยาบาล โทรเบอร์อะไร', c: ['1669', '191', '199'], a: 0, t: '1669 คือเบอร์เจ็บป่วยฉุกเฉิน · 191 ตำรวจ · 199 ไฟไหม้' },
+    { q: 'เกิดไฟไหม้ ควรโทรเบอร์อะไร', c: ['1669', '199', '191'], a: 1, t: '199 คือเบอร์แจ้งเหตุไฟไหม้' },
+    { q: 'ไปเล่นน้ำควรทำอย่างไร', c: ['เล่นคนเดียวในที่ลึก', 'เล่นในที่มีผู้ใหญ่ดูแล', 'กระโดดพุ่งหัวลงน้ำ'], a: 1, t: 'เล่นน้ำต้องมีผู้ใหญ่ดูแลเสมอ' },
+    { q: 'เมื่อรู้สึกเครียดหรือเศร้า ควรทำอย่างไร', c: ['เก็บไว้คนเดียวตลอด', 'คุยกับคนที่ไว้ใจ', 'ทำร้ายข้าวของ'], a: 1, t: 'พูดคุยกับพ่อแม่ ครู หรือเพื่อนที่ไว้ใจ ช่วยให้รู้สึกดีขึ้น' },
+    { q: 'เพื่อนแพ้การแข่งขัน ควรทำอย่างไร', c: ['หัวเราะเยาะ', 'ให้กำลังใจเพื่อน', 'ไม่สนใจ'], a: 1, t: 'มีน้ำใจนักกีฬา แพ้ชนะไม่ว่ากัน' },
+    { q: 'การเล่นกีฬาเป็นทีมสอนเรื่องอะไร', c: ['ความร่วมมือและน้ำใจนักกีฬา', 'การโกง', 'การทะเลาะ'], a: 0, t: 'เล่นเป็นทีมต้องช่วยกันและเคารพกติกา' },
+    { q: 'หัวใจทำหน้าที่อะไร', c: ['ย่อยอาหาร', 'สูบฉีดเลือดไปทั่วร่างกาย', 'หายใจ'], a: 1, t: 'หัวใจเป็นกล้ามเนื้อ ออกกำลังกายบ่อย ๆ หัวใจยิ่งแข็งแรง' },
+    { q: 'ปอดทำหน้าที่อะไร', c: ['หายใจ รับออกซิเจน', 'ย่อยอาหาร', 'สูบฉีดเลือด'], a: 0, t: 'ปอดรับออกซิเจนเข้าร่างกายและปล่อยคาร์บอนไดออกไซด์ออก' },
+    { q: 'ฟันน้ำนมของเด็กจะเป็นอย่างไร', c: ['อยู่ไปตลอดชีวิต', 'หลุดแล้วมีฟันแท้ขึ้นแทน', 'ไม่ต้องดูแล'], a: 1, t: 'ดูแลฟันน้ำนมให้ดี ฟันแท้ที่ขึ้นมาจะสวยแข็งแรง' },
+    { q: 'แสงแดดอ่อน ๆ ตอนเช้า ช่วยให้ร่างกายสร้างวิตามินอะไร', c: ['วิตามินดี', 'วิตามินซี', 'วิตามินบี'], a: 0, t: 'วิตามินดีช่วยให้ร่างกายใช้แคลเซียมสร้างกระดูก' }
+  ];
+  /* สุ่มคำถาม n ข้อไม่ซ้ำ (rand ใส่ได้ตอนทดสอบ) */
+  function quizPick(n, rand) {
+    rand = rand || Math.random;
+    var ids = QUIZ.map(function (q, i) { return i; });
+    for (var i = ids.length - 1; i > 0; i--) { var j = Math.floor(rand() * (i + 1)), t = ids[i]; ids[i] = ids[j]; ids[j] = t; }
+    return ids.slice(0, n || QUIZ_RULE.n);
+  }
+  /* สลับลำดับตัวเลือกทุกข้อ ไม่ให้เดาได้ว่าคำตอบอยู่ช่องไหน */
+  function quizOrder(n, rand) {
+    rand = rand || Math.random;
+    var o = [], i, k, t;
+    for (i = 0; i < n; i++) o.push(i);
+    for (i = o.length - 1; i > 0; i--) { k = Math.floor(rand() * (i + 1)); t = o[i]; o[i] = o[k]; o[k] = t; }
+    return o;
+  }
+  function quizShow(id, ord) {
+    var q = QUIZ[id];
+    if (!q) return null;
+    return { q: q.q, c: ord ? ord.map(function (k) { return q.c[k]; }) : q.c.slice() };
+  }
+  /* เหรียญจากมินิเกม (ช่อง มินิเกม ในแท็บศูนย์ฝึก): { d: วันที่, c: เหรียญวันนี้, n: รอบวันนี้, t: เหรียญรวมทั้งหมด } */
+  function miniParse(raw) {
+    var x = {};
+    try { x = typeof raw === 'object' && raw ? raw : JSON.parse(raw || '{}') || {}; } catch (e) { x = {}; }
+    return { d: String(x.d || ''), c: Math.max(0, Math.round(Number(x.c) || 0)), n: Math.max(0, Math.round(Number(x.n) || 0)), t: Math.max(0, Math.round(Number(x.t) || 0)) };
+  }
+  function miniLeft(m, today) { m = miniParse(m); return Math.max(0, MINI.cap - (m.d === today ? m.c : 0)); }
+  /* จบ 1 รอบ: ถูก right ข้อ → เหรียญ (ไม่เกินที่เหลือของวันนี้) */
+  function miniAward(m, today, right) { return miniAdd(m, today, Math.max(0, Math.round(Number(right) || 0)) * QUIZ_RULE.per); }
+  /* จบ 1 รอบของเกมไหนก็ได้: ได้ coins เหรียญ (รอบละไม่เกิน 10 · รวมวันละไม่เกิน 100) */
+  function miniAdd(m, today, coins) {
+    m = miniParse(m);
+    if (m.d !== today) { m.d = today; m.c = 0; m.n = 0; }
+    var add = Math.max(0, Math.min(Math.round(Number(coins) || 0), MINI.round, MINI.cap - m.c));
+    m.c += add; m.t += add; m.n += 1;
+    return { mini: m, add: add, left: MINI.cap - m.c };
+  }
+  /* ===== 6B-45 มินิเกมชุด 1: ถูกหรือผิด ทันเวลา · จัดอาหาร 5 หมู่ =====
+   * เฉลยอยู่ที่เซิร์ฟเวอร์ · ส่งให้เครื่องแบบเข้ารหัสง่าย ๆ เพื่อโชว์ถูก/ผิดทันที · ตอนจบเซิร์ฟเวอร์ตรวจเองอีกรอบ */
+  var TF = [
+    { s: 'แปรงฟันก่อนนอนช่วยป้องกันฟันผุ', a: 1, t: 'แปรงฟันเช้าและก่อนนอน นานอย่างน้อย 2 นาที' },
+    { s: 'ผักและผลไม้มีวิตามินและเกลือแร่', a: 1, t: 'กินผักผลไม้ทุกวัน ร่างกายแข็งแรง' },
+    { s: 'ล้างมือก่อนกินข้าวช่วยลดเชื้อโรค', a: 1, t: 'ล้างมือด้วยสบู่ก่อนกินทุกครั้ง' },
+    { s: 'ควรอบอุ่นร่างกายก่อนออกกำลังกาย', a: 1, t: 'อบอุ่นร่างกายช่วยลดการบาดเจ็บ' },
+    { s: 'นอนหลับพอช่วยให้ร่างกายเติบโต', a: 1, t: 'เด็กประถมควรนอนวันละ 9–12 ชั่วโมง' },
+    { s: 'นมช่วยให้กระดูกและฟันแข็งแรง', a: 1, t: 'นมมีแคลเซียม' },
+    { s: 'วิ่งเล่นช่วยให้หัวใจแข็งแรง', a: 1, t: 'ขยับร่างกายให้ได้วันละ 60 นาที' },
+    { s: 'ดื่มน้ำเปล่าดีกว่าดื่มน้ำอัดลม', a: 1, t: 'น้ำอัดลมมีน้ำตาลมาก ทำให้ฟันผุ' },
+    { s: 'ข้ามถนนต้องข้ามที่ทางม้าลาย', a: 1, t: 'มองขวา ซ้าย ขวา ก่อนข้ามเสมอ' },
+    { s: 'ขี่จักรยานควรสวมหมวกกันน็อก', a: 1, t: 'หมวกกันน็อกช่วยป้องกันศีรษะ' },
+    { s: 'เวลาไอหรือจามควรปิดปาก', a: 1, t: 'ใช้ต้นแขนหรือทิชชูปิดปาก' },
+    { s: 'ตอนวิ่ง หัวใจเต้นเร็วขึ้น', a: 1, t: 'หัวใจส่งเลือดไปให้กล้ามเนื้อมากขึ้น' },
+    { s: 'เบอร์ 1669 ใช้เรียกรถพยาบาล', a: 1, t: '1669 เจ็บป่วยฉุกเฉิน · 199 ไฟไหม้ · 191 ตำรวจ' },
+    { s: 'ยืดเหยียดช่วยให้ร่างกายยืดหยุ่น', a: 1, t: 'ยืดเหยียดทุกวัน ก้มเงยคล่องตัว' },
+    { s: 'ข้าวเป็นอาหารหมู่ 2', a: 1, t: 'หมู่ 2 ข้าว แป้ง เผือก มัน ให้พลังงาน' },
+    { s: 'ปลาเป็นอาหารหมู่ 1', a: 1, t: 'หมู่ 1 นม ไข่ เนื้อสัตว์ ถั่ว' },
+    { s: 'ส้มมีวิตามินซี', a: 1, t: 'วิตามินซีช่วยให้แผลหายไว' },
+    { s: 'ควรตัดเล็บให้สั้นอยู่เสมอ', a: 1, t: 'เล็บยาวเป็นที่สะสมเชื้อโรค' },
+    { s: 'กินอาหารเช้าช่วยให้มีแรงเรียน', a: 1, t: 'อาหารเช้าช่วยให้มีสมาธิ' },
+    { s: 'แพ้หรือชนะ ก็ต้องมีน้ำใจนักกีฬา', a: 1, t: 'ให้กำลังใจกัน ไม่ว่าแพ้หรือชนะ' },
+    { s: 'กินขนมหวานทุกมื้อดีต่อฟัน', a: 0, t: 'น้ำตาลมากทำให้ฟันผุ' },
+    { s: 'ออกกำลังกายไม่ต้องดื่มน้ำ', a: 0, t: 'ต้องดื่มน้ำบ่อย ๆ เพราะเสียเหงื่อ' },
+    { s: 'ใช้แปรงสีฟันร่วมกับเพื่อนได้', a: 0, t: 'ใช้ของใครของมัน ลดการติดเชื้อ' },
+    { s: 'เล่นมือถือก่อนนอนช่วยให้หลับง่าย', a: 0, t: 'แสงจากจอทำให้หลับยาก' },
+    { s: 'เด็กควรนอนวันละ 5 ชั่วโมง', a: 0, t: 'เด็กประถมควรนอนวันละ 9–12 ชั่วโมง' },
+    { s: 'น้ำอัดลมช่วยให้กระดูกแข็งแรง', a: 0, t: 'นมต่างหากที่ช่วยให้กระดูกแข็งแรง' },
+    { s: 'เจ็บตอนเล่นกีฬา ให้ฝืนเล่นต่อ', a: 0, t: 'ถ้าเจ็บให้หยุดพักและบอกครู' },
+    { s: 'ข้ามถนนตรงไหนก็ได้', a: 0, t: 'ข้ามที่ทางม้าลายหรือสะพานลอย' },
+    { s: 'เล่นน้ำในที่ลึกคนเดียวได้', a: 0, t: 'เล่นน้ำต้องมีผู้ใหญ่ดูแลเสมอ' },
+    { s: 'คนแปลกหน้าให้ขนม ไปด้วยได้', a: 0, t: 'ปฏิเสธ แล้วบอกผู้ใหญ่ที่ไว้ใจ' },
+    { s: 'ผักไม่มีประโยชน์ต่อร่างกาย', a: 0, t: 'ผักมีเกลือแร่และใยอาหาร' },
+    { s: 'เข้าห้องน้ำแล้วไม่ต้องล้างมือ', a: 0, t: 'ล้างมือด้วยสบู่ทุกครั้งหลังเข้าห้องน้ำ' },
+    { s: 'นั่งดูทีวีทั้งวันทำให้แข็งแรง', a: 0, t: 'ลุกขยับร่างกายเป็นระยะ' },
+    { s: 'ออกกำลังกายทำให้ร่างกายอ่อนแอ', a: 0, t: 'ออกกำลังกายสม่ำเสมอทำให้แข็งแรง' },
+    { s: 'ไฟไหม้ให้โทรเบอร์ 1669', a: 0, t: 'ไฟไหม้โทร 199 · 1669 คือรถพยาบาล' },
+    { s: 'ฟันน้ำนมไม่ต้องแปรงเพราะจะหลุดอยู่แล้ว', a: 0, t: 'ดูแลฟันน้ำนม ฟันแท้จะได้แข็งแรง' },
+    { s: 'เวลาเศร้าควรเก็บไว้คนเดียว', a: 0, t: 'คุยกับคนที่ไว้ใจ ช่วยให้รู้สึกดีขึ้น' },
+    { s: 'ข้าวเป็นอาหารหมู่ 5', a: 0, t: 'ข้าวอยู่หมู่ 2 · หมู่ 5 คือไขมัน' },
+    { s: 'กล้วยเป็นผัก', a: 0, t: 'กล้วยเป็นผลไม้ อยู่หมู่ 4' },
+    { s: 'กินอิ่มแล้วควรวิ่งทันที', a: 0, t: 'กินอิ่มแล้วพักก่อน ค่อยออกกำลังกาย' }
+  ];
+  var FOODQ = [
+    { f: 'นมจืด', e: '🥛', g: 1 }, { f: 'ไข่ต้ม', e: '🥚', g: 1 }, { f: 'ปลา', e: '🐟', g: 1 }, { f: 'ไก่', e: '🍗', g: 1 },
+    { f: 'เนื้อสัตว์', e: '🥩', g: 1 }, { f: 'กุ้ง', e: '🦐', g: 1 }, { f: 'ปลาหมึก', e: '🦑', g: 1 }, { f: 'ชีส', e: '🧀', g: 1 },
+    { f: 'ข้าวสวย', e: '🍚', g: 2 }, { f: 'ขนมปัง', e: '🍞', g: 2 }, { f: 'ก๋วยเตี๋ยว', e: '🍜', g: 2 }, { f: 'มันฝรั่ง', e: '🥔', g: 2 },
+    { f: 'มันเทศ', e: '🍠', g: 2 }, { f: 'ข้าวโพด', e: '🌽', g: 2 }, { f: 'สปาเกตตี', e: '🍝', g: 2 }, { f: 'ข้าวปั้น', e: '🍙', g: 2 },
+    { f: 'แครอท', e: '🥕', g: 3 }, { f: 'บรอกโคลี', e: '🥦', g: 3 }, { f: 'แตงกวา', e: '🥒', g: 3 }, { f: 'ผักกาด', e: '🥬', g: 3 },
+    { f: 'มะเขือม่วง', e: '🍆', g: 3 }, { f: 'เห็ด', e: '🍄', g: 3 }, { f: 'พริก', e: '🌶️', g: 3 },
+    { f: 'แอปเปิล', e: '🍎', g: 4 }, { f: 'กล้วย', e: '🍌', g: 4 }, { f: 'แตงโม', e: '🍉', g: 4 }, { f: 'ส้ม', e: '🍊', g: 4 },
+    { f: 'มะม่วง', e: '🥭', g: 4 }, { f: 'องุ่น', e: '🍇', g: 4 }, { f: 'สับปะรด', e: '🍍', g: 4 }, { f: 'สตรอว์เบอร์รี', e: '🍓', g: 4 },
+    { f: 'อะโวคาโด', e: '🥑', g: 5 }, { f: 'กะทิ', e: '🥥', g: 5 }, { f: 'เนย', e: '🧈', g: 5 }, { f: 'มันหมู', e: '🥓', g: 5 }
+  ];
+  var GAMES = {
+    tf: { n: 10, per: 1, sec: 30, graceMs: 20000 },
+    food: { n: 10, per: 1, sec: 0 },
+    /* 6B-46 เกมแอ็กชัน: คิดคะแนนบนเครื่อง → เหรียญเป็นขั้น 3 / 6 / 10 · เซิร์ฟเวอร์ตัดคะแนนที่เป็นไปไม่ได้ตามเวลาที่เล่นจริง */
+    catch: { act: 1, sec: 30, graceMs: 20000, max: 60, perSec: 1.5, tiers: [[20, 10], [12, 6], [5, 3]] },
+    pk: { act: 1, n: 5, sec: 0, max: 5, shotMs: 1500, tiers: [[5, 10], [3, 6], [1, 3]] },
+    /* 6B-47 ตีแบด: ตีโต้ได้กี่ครั้ง (พลาด 3 ลูกจบ) · ต่อยมวย: ต่อยโดนเป้ากี่ครั้งใน 30 วิ (เป้าทองนับ 2) */
+    bad: { act: 1, sec: 0, max: 80, perSec: 1.6, tiers: [[20, 10], [12, 6], [5, 3]] },
+    box: { act: 1, sec: 30, graceMs: 20000, max: 80, perSec: 2.2, tiers: [[30, 10], [20, 6], [10, 3]] }
+  };
+  function miniTier(g, score) {
+    var T = GAMES[g].tiers || [];
+    for (var i = 0; i < T.length; i++) if (score >= T[i][0]) return T[i][1];
+    return 0;
+  }
+  /* คะแนนสูงสุดที่ทำได้จริงในเวลาที่เล่น: เก็บของได้ไม่เกิน 1.5 ชิ้น/วินาที · ยิงลูกโทษลูกละอย่างน้อย 1.5 วินาที */
+  function miniActScore(g, score, ms) {
+    var G = GAMES[g], sc = Math.max(0, Math.min(G.max, Math.round(Number(score) || 0))), cap = G.max;
+    ms = Math.max(0, Number(ms) || 0);
+    if (G.perSec) cap = Math.floor(ms / 1000 * G.perSec) + 2;
+    if (G.shotMs) cap = Math.floor(ms / G.shotMs);
+    var ok = Math.min(sc, cap);
+    return { score: ok, n: G.n || 0, cut: sc - ok, coins: miniTier(g, ok) };
+  }
+  /* ===== 6B-48 ประลองน้อง: สู้สดในห้องพักผ่อน =====
+   * เลือกท่าพร้อมกันตาละ 15 วิ (ไม่เลือก = ป้องกันให้) · ครบ 10 ตา หรือหลอดพลังหมด = จบ
+   * พลัง: Lv.น้องเป็นหลัก · ความหายากช่วยนิดหน่อย · เด็กออกกำลังกายวันนี้ ทุก 15 นาที +2 พลังโจมตี (นับถึง 60 นาที)
+   * ชนะ 5 เหรียญ 3 ถ้วย · แพ้/เสมอ 2 เหรียญ 1 ถ้วย · นับวันละ 5 ครั้ง · ถ้วยเริ่มนับใหม่ทุกวันจันทร์ */
+  var BAT = { turns: 10, turnMs: 15000, invMs: 20000, spMax: 3, perDay: 5, win: { c: 5, t: 3 }, lose: { c: 2, t: 1 }, moves: ['atk', 'def', 'rest', 'sp'], scenes: 8 };
+  function batStats(plv, tier, min) {
+    plv = Math.max(1, Math.min(10, Math.round(Number(plv) || 1)));
+    tier = Math.max(1, Math.min(4, Math.round(Number(tier) || 1)));
+    var ex = Math.min(4, Math.floor(Math.max(0, Number(min) || 0) / 15));
+    return { hp: 100 + plv * 12 + (tier - 1) * 8, atk: 12 + plv * 2 + (tier - 1) * 2 + ex * 2, plv: plv, tier: tier, ex: ex * 2, min: Math.max(0, Math.round(Number(min) || 0)) };
+  }
+  /* ===== 6B-51 น้องของครู: นักเรียนท้าประลองได้วันละ 1 ครั้ง =====
+   * ครูอยู่ในห้องพักผ่อน = ครูรับคำท้าเล่นเอง · ครูไม่อยู่ / ไม่รับใน 20 วิ / ไม่เลือกท่า / ออกกลางคัน = คอมพิวเตอร์เล่นแทนครู
+   * ชนะน้องของครู +10 เหรียญ +5 ถ้วย + ตรา "เคยชนะครู" · แพ้/เสมอ +2 เหรียญ +1 ถ้วย · ไม่นับรวมใน 5 ครั้งต่อวัน */
+  BAT.teach = { win: { c: 10, t: 5 }, lose: { c: 2, t: 1 } };
+  function batTeachPet(x) {
+    x = x && typeof x === 'object' ? x : {};
+    var sp = petSpecies(x.sp) ? petSpecies(x.sp).id : 'dog', name = chatClean(x.name || '').slice(0, PETS.nameMax), wear = {};
+    if (name && !chatCheck(name).ok) name = '';
+    if (x.wear && typeof x.wear === 'object') Object.keys(x.wear).forEach(function (slot) {
+      var w = PETS.wear.filter(function (q) { return q.id === x.wear[slot] && q.slot === slot; })[0];
+      if (w) wear[slot] = w.id;
+    });
+    return { sp: sp, name: name, lv: Math.max(1, Math.min(10, Math.round(Number(x.lv) || 5))), wear: wear };
+  }
+  function batTeachFighter(tp) {
+    tp = batTeachPet(tp);
+    var s = petSpecies(tp.sp);
+    return { pet: { sp: tp.sp, name: tp.name || s.label, label: s.label, tier: s.tier, stage: petStage(tp.lv), plv: tp.lv, wear: tp.wear }, s: batStats(tp.lv, s.tier, 0) };
+  }
+  /* คอมพิวเตอร์เลือกท่า (ไม่แอบดูท่าของเด็ก เห็นแค่หลอดพลังเหมือนที่เด็กเห็น) */
+  function batAi(B, side, rand) {
+    var X = B[side], Y = B[side === 'a' ? 'b' : 'a'], r = rand();
+    if (X.sp >= BAT.spMax) return r < 0.85 ? 'sp' : 'atk';
+    if (X.hp < X.max * 0.35 && r < 0.45) return 'rest';
+    if (Y.sp >= BAT.spMax && r < 0.6) return 'def';
+    return r < 0.25 ? 'def' : 'atk';
+  }
+  function batCpu(B, rand) {
+    if (!B.cpu || B.st !== 'fight' || B[B.cpu].m) return false;
+    B[B.cpu].m = batAi(B, B.cpu, rand);
+    return true;
+  }
+  function batSide(x) { return { sid: x.sid, k: x.k, n: x.n, r: x.r, x: x.x || '', f: x.f || null, hp: x.f ? x.f.s.hp : 0, max: x.f ? x.f.s.hp : 0, sp: 0, m: '' }; }
+  /* sc = ฉากที่สุ่มได้ (0–7) ทั้งสองฝั่งเห็นฉากเดียวกัน */
+  function batNew(id, A, B, now, sc) { return { id: id, st: 'inv', at: now, exp: now + BAT.invMs, turn: 0, dl: 0, sc: Math.max(0, Math.min(BAT.scenes - 1, Math.floor(Number(sc) || 0))), a: batSide(A), b: batSide(B), log: [], res: null, paid: false, pay: null }; }
+  function batStart(B, f, now) {
+    B.b.f = f; B.b.hp = B.b.max = f.s.hp;
+    B.st = 'fight'; B.turn = 1; B.dl = now + BAT.turnMs;
+    return B;
+  }
+  function batLive(B, now) { return !!B && (B.st === 'inv' ? now < B.exp : B.st === 'fight' ? now < B.dl + 60000 : false); }
+  function batMove(B, side, m) {
+    if (!B || B.st !== 'fight') return fail('การประลองจบแล้ว', 'OVER');
+    if (BAT.moves.indexOf(m) < 0) return fail('ไม่รู้จักท่านี้', 'BAD');
+    var X = B[side];
+    if (X.m) return fail('เลือกท่าตานี้ไปแล้ว', 'DONE');
+    if (m === 'sp' && X.sp < BAT.spMax) return fail('ท่าพิเศษยังไม่พร้อม เก็บพลังให้เต็มก่อนนะ', 'SP');
+    X.m = m;
+    return { ok: true };
+  }
+  function batHit(X, mX, mY, rand) {
+    if (mX === 'atk') { var d = Math.round(X.f.s.atk * (0.85 + rand() * 0.3)); return mY === 'def' ? Math.round(d * 0.3) : mY === 'rest' ? Math.round(d * 1.2) : d; }
+    if (mX === 'sp') return Math.round(X.f.s.atk * 2.2);
+    return 0;
+  }
+  function batTurn(B, rand) {
+    var A = B.a, C = B.b, mA = A.m || 'def', mC = C.m || 'def';
+    if (mA === 'sp' && A.sp < BAT.spMax) mA = 'atk';
+    if (mC === 'sp' && C.sp < BAT.spMax) mC = 'atk';
+    var dA = batHit(A, mA, mC, rand), dC = batHit(C, mC, mA, rand);
+    var hA = mA === 'rest' ? Math.round(A.max * 0.12) : 0, hC = mC === 'rest' ? Math.round(C.max * 0.12) : 0;
+    A.hp = Math.max(0, Math.min(A.max, A.hp + hA - dC));
+    C.hp = Math.max(0, Math.min(C.max, C.hp + hC - dA));
+    function gain(X, m, other) { X.sp = m === 'sp' ? 0 : Math.min(BAT.spMax, X.sp + (m === 'def' || (m === 'atk' && other !== 'def') ? 1 : 0)); }
+    gain(A, mA, mC); gain(C, mC, mA);
+    B.log.push({ t: B.turn, a: mA, b: mC, da: dA, db: dC, ha: hA, hb: hC });
+    if (B.log.length > 12) B.log = B.log.slice(-12);
+    A.m = ''; C.m = '';
+    if (A.hp <= 0 || C.hp <= 0 || B.turn >= BAT.turns) {
+      var ra = A.hp / A.max, rc = C.hp / C.max;
+      B.st = 'end';
+      B.res = { win: Math.abs(ra - rc) < 0.0001 ? 'draw' : ra > rc ? 'a' : 'b', why: A.hp <= 0 || C.hp <= 0 ? 'ko' : 'time' };
+    } else B.turn++;
+  }
+  /* ถึงเวลา (ทั้งคู่เลือกแล้ว หรือหมด 15 วิ) = คิดผล · ตาที่ไม่มีใครมาเล่นเลย คิดต่อให้จนทัน */
+  function batTick(B, now, rand) {
+    rand = rand || Math.random;
+    if (!B) return false;
+    var moved = false;
+    if (B.st === 'inv' && now >= B.exp) {
+      if (B.vt) { B.cpu = 'b'; batStart(B, B.b.f, now); batCpu(B, rand); return true; }
+      B.st = 'end'; B.res = { win: '', why: 'timeout' }; return true;
+    }
+    if (batCpu(B, rand)) moved = true;
+    while (B.st === 'fight' && ((B.a.m && B.b.m) || now >= B.dl)) {
+      var late = now >= B.dl;
+      if (late && B.vt && !B.cpu && !B.b.m) { B.cpu = 'b'; batCpu(B, rand); }
+      batTurn(B, rand);
+      moved = true;
+      if (B.st === 'fight') { B.dl = late ? B.dl + BAT.turnMs : now + BAT.turnMs; batCpu(B, rand); }
+    }
+    return moved;
+  }
+  function batQuit(B, side, now) {
+    if (B.vt && side === 'b' && (B.st === 'inv' || B.st === 'fight')) {
+      if (B.st === 'inv') batStart(B, B.b.f, now || Date.now());
+      B.cpu = 'b';
+      return;
+    }
+    if (B.st === 'inv') { B.st = 'end'; B.res = { win: '', why: side === 'a' ? 'cancel' : 'no' }; return; }
+    if (B.st === 'fight') { B.st = 'end'; B.res = { win: side === 'a' ? 'b' : 'a', why: 'quit' }; }
+  }
+  function batFace(X, mine) {
+    var f = X.f || {}, o = { n: X.n, r: X.r, x: X.x, hp: X.hp, max: X.max, sp: X.sp, ready: !!X.m, pet: f.pet || null };
+    if (f.s) { o.lv = f.s.plv; o.tier = f.s.tier; }
+    if (mine && f.s) { o.atk = f.s.atk; o.ex = f.s.ex; o.min = f.s.min; o.m = X.m || ''; }
+    return o;
+  }
+  function batView(B, side, now) {
+    var oth = side === 'a' ? 'b' : 'a', L = B.log.length ? B.log[B.log.length - 1] : null, v = {
+      id: B.id, st: B.st, side: side, turn: B.turn, turns: BAT.turns, spMax: BAT.spMax, turnMs: BAT.turnMs, sc: B.sc || 0,
+      left: B.st === 'fight' ? Math.max(0, B.dl - now) : B.st === 'inv' ? Math.max(0, B.exp - now) : 0,
+      me: batFace(B[side], true), op: batFace(B[oth], false)
+    };
+    if (L) v.last = { t: L.t, me: L[side], op: L[oth], hit: side === 'a' ? L.da : L.db, got: side === 'a' ? L.db : L.da, heal: side === 'a' ? L.ha : L.hb, oheal: side === 'a' ? L.hb : L.ha };
+    if (B.res) v.res = { win: B.res.win === side ? 'me' : B.res.win === 'draw' ? 'draw' : B.res.win ? 'op' : '', why: B.res.why };
+    if (B.pay && B.pay[side]) v.pay = B.pay[side];
+    if (B.vt) { v.vt = 1; v.cpu = B.cpu ? 1 : 0; if (B.cpu === oth) v.op.ready = false; }
+    return v;
+  }
+  function batParse(raw) {
+    var x = {};
+    try { x = typeof raw === 'object' && raw ? raw : JSON.parse(raw || '{}') || {}; } catch (e) { x = {}; }
+    function n(v) { return Math.max(0, Math.round(Number(v) || 0)); }
+    return { d: String(x.d || ''), n: n(x.n), c: n(x.c), wk: String(x.wk || ''), tr: n(x.tr), w: n(x.w), l: n(x.l), dr: n(x.dr), nk: String(x.nk || '').slice(0, 20), r: String(x.r || '').slice(0, 12), sp: String(x.sp || '').slice(0, 20), td: String(x.td || ''), bt: n(x.bt) };
+  }
+  function batWeek(today) { return addDays(today, -weekdayIdx(today)); }
+  /* res = 'win' / 'lose' / 'draw' */
+  function batAward(raw, today, res, who) {
+    var r = batParse(raw), wk = batWeek(today);
+    if (r.d !== today) { r.d = today; r.n = 0; }
+    if (r.wk !== wk) { r.wk = wk; r.tr = 0; }
+    if (res === 'win') r.w++; else if (res === 'draw') r.dr++; else r.l++;
+    if (who) { r.nk = String(who.n || '').slice(0, 20); r.r = String(who.r || '').slice(0, 12); r.sp = String(who.sp || '').slice(0, 20); }
+    var counted = r.n < BAT.perDay, P = res === 'win' ? BAT.win : BAT.lose, c = counted ? P.c : 0, t = counted ? P.t : 0;
+    if (counted) r.n++;
+    r.c += c; r.tr += t;
+    return { rec: r, coins: c, tr: t, counted: counted, left: Math.max(0, BAT.perDay - r.n), week: r.tr };
+  }
+  /* 6B-51 ผลท้าน้องของครู: วันละครั้ง ไม่นับรวม 5 ครั้ง · ชนะได้ตรา เคยชนะครู (bt = จำนวนครั้งที่ชนะ) */
+  function batAwardT(raw, today, res, who) {
+    var r = batParse(raw), wk = batWeek(today);
+    if (r.d !== today) { r.d = today; r.n = 0; }
+    if (r.wk !== wk) { r.wk = wk; r.tr = 0; }
+    if (res === 'win') r.w++; else if (res === 'draw') r.dr++; else r.l++;
+    if (who) { r.nk = String(who.n || '').slice(0, 20); r.r = String(who.r || '').slice(0, 12); r.sp = String(who.sp || '').slice(0, 20); }
+    var first = r.td !== today, P = res === 'win' ? BAT.teach.win : BAT.teach.lose, c = first ? P.c : 0, t = first ? P.t : 0, bt = first && res === 'win' ? 1 : 0;
+    r.td = today; r.c += c; r.tr += t; r.bt += bt;
+    return { rec: r, coins: c, tr: t, counted: first, left: Math.max(0, BAT.perDay - r.n), week: r.tr, vt: 1, bt: bt, bts: r.bt };
+  }
+  function batTeachDone(raw, today) { return batParse(raw).td === today; }
+  /* ลีกน้องสัปดาห์นี้: rows = [{ sid, bat }] */
+  function batBoard(rows, today, meSid) {
+    var wk = batWeek(today), list = [];
+    rows.forEach(function (x) { var b = batParse(x.bat); if (b.wk === wk && b.tr > 0) list.push({ sid: x.sid, n: b.nk || 'เพื่อน', r: b.r, sp: b.sp, tr: b.tr, w: b.w, bt: b.bt > 0 ? 1 : 0 }); });
+    list.sort(function (p, q) { return q.tr - p.tr || q.w - p.w; });
+    var out = list.slice(0, 10).map(function (x, i) { return { rank: i + 1, n: x.n, r: x.r, sp: x.sp, tr: x.tr, me: x.sid === meSid, bt: x.bt }; });
+    var mi = -1;
+    list.forEach(function (x, i) { if (x.sid === meSid) mi = i; });
+    return { week: wk, top: out, me: mi >= 0 ? { rank: mi + 1, tr: list[mi].tr, bt: list[mi].bt } : null };
+  }
+  function shuffle(a, rand) { var o = a.slice(); return quizOrder(o.length, rand).map(function (k) { return o[k]; }); }
+  function pickWhere(list, test, n, rand) {
+    var ids = [];
+    list.forEach(function (x, i) { if (test(x)) ids.push(i); });
+    return shuffle(ids, rand).slice(0, n);
+  }
+  function miniGamePick(g, rand) {
+    if (GAMES[g] && GAMES[g].act) return [];
+    if (g === 'tf') return shuffle(pickWhere(TF, function (x) { return x.a === 1; }, 5, rand).concat(pickWhere(TF, function (x) { return x.a === 0; }, 5, rand)), rand);
+    if (g === 'food') {
+      var ids = [];
+      [1, 2, 3, 4, 5].forEach(function (gr) { ids = ids.concat(pickWhere(FOODQ, function (x) { return x.g === gr; }, 2, rand)); });
+      return shuffle(ids, rand);
+    }
+    return null;
+  }
+  function miniGameAns(g, id) { return g === 'tf' ? TF[id].a : FOODQ[id].g - 1; }
+  /* ข้อมูลที่ส่งให้เครื่องเด็ก: คำถาม + เฉลยที่เข้ารหัส (เลขฐาน 2 หรือ 5 เลื่อนด้วย k) */
+  function miniGameView(g, ids, k) {
+    var base = g === 'tf' ? 2 : 5, G = GAMES[g];
+    if (G.act) return { g: g, act: 1, n: G.n || 0, sec: G.sec, tiers: G.tiers };
+    return {
+      g: g, n: ids.length, per: G.per, sec: G.sec, k: k,
+      items: ids.map(function (id) { return g === 'tf' ? { s: TF[id].s } : { f: FOODQ[id].f, e: FOODQ[id].e }; }),
+      h: ids.map(function (id, i) { return String((miniGameAns(g, id) + k + i) % base); }).join('')
+    };
+  }
+  /* ตรวจคำตอบตอนจบ: picks[i] = 1/0 (ถูก/ผิด) หรือ 1–5 (หมู่) · ไม่ตอบ = -1 */
+  function miniGameScore(g, ids, picks) {
+    picks = Array.isArray(picks) ? picks : [];
+    var score = 0, wrong = [], miss = 0;
+    ids.forEach(function (id, i) {
+      var p = Math.round(Number(picks[i])), ans = miniGameAns(g, id);
+      if (g === 'food') p = p - 1;
+      if (!(picks[i] != null && picks[i] !== '' && p >= 0)) { miss++; return; }
+      if (p === ans) { score++; return; }
+      wrong.push(g === 'tf' ? { s: TF[id].s, a: ans, t: TF[id].t } : { f: FOODQ[id].f, e: FOODQ[id].e, a: ans + 1 });
+    });
+    return { score: score, n: ids.length, miss: miss, wrong: wrong, coins: score * GAMES[g].per };
+  }
+  /* ===== 6B-42: ตัวละครนักเรียน =====
+   * หน้าตา: ชุดเริ่มต้น (base) ใช้ได้ทุกคน · สีผิวฟรีทุกสี · นอกนั้นซื้อด้วยเหรียญ (ราคาครึ่งหนึ่งของของแต่ง)
+   * ของแต่ง: แบบเดียวกับของน้อง ราคาเท่ากัน ซื้อแยกจากของน้อง + ชุดสัตว์ (หู/ฮู้ด หาง อุ้งเท้า)
+   * เก็บในแท็บ ศูนย์ฝึก คอลัมน์ ตัวละคร: { lk: "skin.hair.hc.eye.top.tc.bot.bc", own: ["hair:twin", "catears"], wear: { hat: "catears" } } */
+  function kidOpt(list, key) { return list.map(function (x) { var o = { id: x[0], label: x[1], cost: x[2], tier: x[3] || 1 }; if (x[4]) o.g = x[4]; return o; }); }
+  var KID = {
+    /* 6B-55 g = เพศ (b ชาย / g หญิง) ต่อท้าย เพื่อให้รหัสเดิม 8 ช่องยังอ่านได้ */
+    keys: ['skin', 'hair', 'hc', 'eye', 'top', 'tc', 'bot', 'bc', 'g'],
+    base: { skin: 's2', hair: 'short', hc: 'black', eye: 'round', top: 'uniform', tc: 'sky', bot: 'shorts', bc: 'navy', g: 'b' },
+    baseG: { hair: 'ribbontwin', bot: 'pleat' },
+    names: { skin: 'สีผิว', hair: 'ทรงผม', hc: 'สีผม', eye: 'ตา', top: 'เสื้อ', tc: 'สีเสื้อ', bot: 'ท่อนล่าง', bc: 'สีท่อนล่าง', g: 'เพศ' },
+    look: {
+      skin: kidOpt([['s1', 'ผิวสีที่ 1', 0], ['s2', 'ผิวสีที่ 2', 0], ['s3', 'ผิวสีที่ 3', 0], ['s4', 'ผิวสีที่ 4', 0], ['s5', 'ผิวสีที่ 5', 0]]),
+      hair: kidOpt([['ribbontwin', 'แกละผูกโบว์', 0, 1, 'g'], ['short', 'สั้น', 0, 1, 'b'], ['side', 'ปัดข้าง', 10, 1, 'b'], ['spiky', 'ตั้งชี้', 12, 1, 'b'], ['bob', 'บ๊อบ', 10, 1, 'g'], ['long', 'ยาวตรง', 10, 1, 'g'], ['pony', 'หางม้า', 12, 1, 'g'], ['twin', 'แกละ', 15, 1, 'g'], ['bun', 'มวยจุก', 12, 1, 'g'],
+        ['buzz', 'เกรียน', 8, 1, 'b'], ['bowl', 'ทรงกะลา', 8, 1, 'b'], ['curly', 'หยิกฟู', 12, 1, 'b'], ['quiff', 'เสยตั้ง', 12, 1, 'b'], ['wavy', 'ยาวลอน', 12, 1, 'g'], ['braid', 'เปียข้าง', 12, 1, 'g'], ['twinbraid', 'เปียสองข้าง', 15, 1, 'g'], ['odango', 'จุกสองข้าง', 15, 1, 'g'],
+        ['stardust', 'ผมยาวเทพธิดาดวงดาว', 380, 4, 'g'], ['fluffy', 'ฟูหน้าม้า', 10, 1, 'b'], ['thunder', 'ผมสายฟ้าเทพ', 380, 4, 'b']]),
+      hc: kidOpt([['black', 'ดำ', 0], ['dbrown', 'น้ำตาลเข้ม', 5], ['brown', 'น้ำตาล', 5], ['blond', 'ทอง', 5], ['purple', 'ม่วง', 8], ['pink', 'ชมพู', 8], ['blue', 'ฟ้า', 8], ['mint', 'มิ้นต์', 8],
+        ['rainbow', 'สีรุ้ง', 50, 2], ['glow', 'ปลายเรืองแสง', 70, 2], ['starry', 'ประกายดาว', 150, 3], ['flame', 'เปลวไฟ', 350, 4]]),
+      eye: kidOpt([['round', 'ตากลมโต', 0], ['smile', 'ยิ้มตาปิด', 8], ['wink', 'ขยิบตา', 8], ['star', 'ตาประกาย', 10], ['diamond', 'ตาเพชรประกาย', 300, 4]]),
+      top: kidOpt([['uniform', 'เสื้อนักเรียน', 0], ['tee', 'เสื้อยืด', 8], ['hoodie', 'เสื้อฮู้ด', 12], ['collar', 'เสื้อคอปก', 12], ['sport', 'เสื้อกีฬา', 12], ['stripe', 'เสื้อลายทาง', 10], ['jacket', 'เสื้อวอร์ม', 15], ['tank', 'เสื้อกล้าม', 8],
+        ['hero', 'ชุดฮีโร่', 60, 2], ['ninja', 'ชุดนินจา', 60, 2], ['astro', 'ชุดนักบินอวกาศ', 80, 2], ['godrobe', 'ชุดเทพทองคำ', 180, 3], ['dragon', 'เกราะมังกรเพลิง', 450, 4]]),
+      tc: kidOpt([['sky', 'ฟ้า', 0], ['mint', 'มิ้นต์', 5], ['violet', 'ม่วง', 5], ['pink', 'ชมพู', 5], ['lime', 'เขียวมะนาว', 5], ['orange', 'ส้ม', 5], ['red', 'แดง', 5], ['white', 'ขาว', 5], ['galaxy', 'ลายกาแล็กซี', 300, 4]]),
+      bot: kidOpt([['pleat', 'กระโปรงจีบนักเรียน', 0, 1, 'g'], ['shorts', 'กางเกงขาสั้น', 0], ['skirt', 'กระโปรง', 8, 1, 'g'], ['pants', 'กางเกงขายาว', 10], ['jogger', 'กางเกงวอร์ม', 12], ['overall', 'เอี๊ยม', 15], ['longskirt', 'กระโปรงยาว', 12, 1, 'g'], ['tutu', 'กระโปรงฟู', 15, 1, 'g'], ['dragonleg', 'เกราะขามังกร', 420, 4]]),
+      bc: kidOpt([['navy', 'กรมท่า', 0], ['black', 'ดำ', 5], ['brown', 'น้ำตาล', 5], ['green', 'เขียว', 5], ['galaxy', 'ลายกาแล็กซี', 300, 4]]),
+      g: kidOpt([['b', 'ชาย', 0], ['g', 'หญิง', 0]])
+    },
+    animal: [
+      { id: 'catears', slot: 'hat', label: 'หูแมว', cost: 30, th: 'animal' }, { id: 'bunny', slot: 'hat', label: 'หูกระต่าย', cost: 30, th: 'animal' }, { id: 'bear', slot: 'hat', label: 'หูหมี', cost: 30, th: 'animal' },
+      { id: 'puphood', slot: 'hat', label: 'ฮู้ดลูกหมา', cost: 45, th: 'animal' }, { id: 'dinohood', slot: 'hat', label: 'ฮู้ดไดโนเสาร์', cost: 50, th: 'animal' },
+      { id: 'cattail', slot: 'tail', label: 'หางแมว', cost: 30, th: 'animal' }, { id: 'dogtail', slot: 'tail', label: 'หางหมา', cost: 30, th: 'animal' },
+      { id: 'bunnytail', slot: 'tail', label: 'หางกระต่าย', cost: 25, th: 'animal' }, { id: 'foxtail', slot: 'tail', label: 'หางจิ้งจอก', cost: 40, th: 'animal' },
+      { id: 'catpaw', slot: 'hand', label: 'อุ้งเท้าแมว', cost: 30, th: 'animal' }, { id: 'bearpaw', slot: 'hand', label: 'อุ้งเท้าหมี', cost: 30, th: 'animal' }
+    ],
+    /* 6B-43 ของระดับพิเศษ (มีเอฟเฟกต์) · tier 2 หายาก 3 เทพ 4 ตำนาน */
+    special: [
+      { id: 'wand', slot: 'hand', label: 'ไม้กายสิทธิ์', cost: 50, tier: 2 },
+      { id: 'halo', slot: 'hat', label: 'วงแหวนรัศมี', cost: 120, tier: 3 }, { id: 'godwings', slot: 'back', label: 'ปีกเทพทองคำ', cost: 200, tier: 3 },
+      { id: 'cosmiccrown', slot: 'hat', label: 'มงกุฎจักรวาล', cost: 400, tier: 4 }, { id: 'cosmicwings', slot: 'back', label: 'ปีกจักรวาล', cost: 500, tier: 4 },
+      /* 6B-50 ของตำนานให้ครบทุกช่อง */
+      { id: 'tigermask', slot: 'face', label: 'หน้ากากพยัคฆ์ทอง', cost: 350, tier: 4 }, { id: 'starneck', slot: 'neck', label: 'สร้อยดวงดาวจักรวาล', cost: 320, tier: 4 },
+      { id: 'ninetail', slot: 'tail', label: 'หางจิ้งจอกเก้าหาง', cost: 450, tier: 4 }, { id: 'torch', slot: 'hand', label: 'คบเพลิงโอลิมปิก', cost: 400, tier: 4 }
+    ],
+    /* 6B-43 ของรางวัลระดับนักกีฬา: ได้ฟรีเมื่อถึงเลเวล ซื้อไม่ได้ */
+    rank: [
+      { id: 'rkband', slot: 'hat', label: 'ผ้าคาดหัวดาวรุ่ง', rank: 2 }, { id: 'rkcap', slot: 'hat', label: 'หมวกกัปตันทีม', rank: 3 },
+      { id: 'rkwind', slot: 'neck', label: 'ผ้าพันคอสายลม', rank: 4 }, { id: 'rkfire', slot: 'back', label: 'ผ้าคลุมเปลวไฟ', rank: 5 },
+      { id: 'rkbolt', slot: 'hand', label: 'ถุงมือสายฟ้า', rank: 6 }, { id: 'rkjet', slot: 'back', label: 'เป้จรวด', rank: 7 },
+      { id: 'rkmoon', slot: 'hat', label: 'มงกุฎจันทร์เสี้ยว', rank: 8 }, { id: 'rkgalaxy', slot: 'back', label: 'ปีกกาแล็กซี', rank: 9 },
+      { id: 'rkchamp', slot: 'hat', label: 'มงกุฎแชมป์ตำนาน', rank: 10 }
+    ],
+    tiers: { 1: 'ธรรมดา', 2: 'หายาก', 3: 'เทพ', 4: 'ตำนาน' },
+    slots: ['hat', 'face', 'neck', 'back', 'tail', 'hand']
+  };
+  /* ของน้องระดับพิเศษ (6B-50) เป็นของน้องอย่างเดียว ตัวละครมีชุดตำนานของตัวเอง */
+  KID.wear = PETS.wear.filter(function (w) { return !w.tier || w.tier === 1; }).map(function (w) { var x = {}; Object.keys(w).forEach(function (k) { x[k] = w[k]; }); return x; }).concat(KID.animal, KID.special, KID.rank.map(function (r) { r.cost = 0; r.th = 'rank'; return r; }));
+  KID.wear.forEach(function (w) { w.tier = w.tier || 1; });
+  /* ของ 1 ชิ้น: "hair:twin" = หน้าตา · "catears" = ของแต่ง */
+  function kidItem(id) {
+    id = String(id || '');
+    var m = /^([a-z]+):([a-z0-9]+)$/.exec(id);
+    if (m) {
+      if (!KID.look[m[1]]) return null;
+      for (var i = 0; i < KID.look[m[1]].length; i++) { var x = KID.look[m[1]][i]; if (x.id === m[2]) return { id: id, key: m[1], val: x.id, label: x.label, cost: x.cost, tier: x.tier, look: true }; }
+      return null;
+    }
+    for (var j = 0; j < KID.wear.length; j++) if (KID.wear[j].id === id) return KID.wear[j];
+    return null;
+  }
+  function kidHas(k, key, val) {
+    var it = kidItem(key + ':' + val);
+    return !!it && (it.cost === 0 || (k && k.own.indexOf(it.id) >= 0));
+  }
+  function kidGirlish(lk) {
+    var h = kidItem('hair:' + lk.hair), b = kidItem('bot:' + lk.bot);
+    return !!((h && KID.look.hair.filter(function (x) { return x.id === lk.hair; })[0] || {}).g === 'g' || (b && KID.look.bot.filter(function (x) { return x.id === lk.bot; })[0] || {}).g === 'g');
+  }
+  function kidLookCode(lk) { return KID.keys.map(function (k) { return lk[k]; }).join('.'); }
+  /* ข้อมูลตัวละครจากชีต → { lk, own, wear } (ยังไม่เคยแต่ง = ชุดเริ่มต้น made: false) */
+  function kidParse(raw, all) {
+    var x = {};
+    if (raw && typeof raw === 'object') x = raw;
+    else { try { x = JSON.parse(raw || '{}') || {}; } catch (e) { x = {}; } }
+    var k = { own: (Array.isArray(x.own) ? x.own : []).filter(function (id, i, a) { var it = kidItem(id); return it && it.cost > 0 && a.indexOf(id) === i; }), lk: {}, wear: {}, made: !!x.lk };
+    var parts = String(x.lk || '').split('.');
+    KID.keys.forEach(function (key, i) { k.lk[key] = (all ? !!kidItem(key + ':' + parts[i]) : kidHas(k, key, parts[i])) ? parts[i] : KID.base[key]; });
+    if (!parts[8]) k.lk.g = kidGirlish(k.lk) ? 'g' : 'b'; /* 6B-55 ข้อมูลเก่ายังไม่มีเพศ: ดูจากทรงผม/กระโปรง */
+    KID.slots.forEach(function (slot) { var id = x.wear && x.wear[slot], it = kidItem(id); if (it && !it.look && it.slot === slot && (all || it.rank || k.own.indexOf(it.id) >= 0)) k.wear[slot] = it.id; });
+    return k;
+  }
+  function kidData(k) { return JSON.stringify({ lk: kidLookCode(k.lk), own: k.own, wear: k.wear }); }
+  /* รหัสสั้นสำหรับวาดในห้องพักผ่อน "หน้าตา|หมวก.แว่น.คอ.หลัง.หาง.มือ|เลเวล" (เลเวล = ออร่า + ไอคอนระดับ) */
+  function kidCode(k, lv) { k = k || kidParse(''); return kidLookCode(k.lk) + '|' + KID.slots.map(function (s) { return k.wear[s] || ''; }).join('.') + '|' + Math.max(1, Math.min(10, Math.round(Number(lv) || 1))); }
+  function kidView(k, lv) { k = k || kidParse(''); return { look: k.lk, code: kidCode(k, lv), own: k.own, wear: k.wear, made: !!k.made, lv: Math.max(1, Math.round(Number(lv) || 1)) }; }
+  function kidCatalog() { return { keys: KID.keys, names: KID.names, base: KID.base, baseG: KID.baseG, look: KID.look, wear: KID.wear, slots: KID.slots, tiers: KID.tiers }; }
+  /* ซื้อ (op buy item) หรือบันทึกการแต่งตัว (op save look wear)
+   * o = { kid, xp, spent: เหรียญที่ใช้สร้างศูนย์ฝึก, petSpent, kidSpent, op, item, look, wear } */
+  function planKid(o) {
+    var k = kidParse(o.kid ? JSON.parse(kidData(o.kid)) : '', o.teacher), op = String(o.op || ''), paid = 0, res = { op: op }, kidLv = o.xp && o.xp.level ? o.xp.level.lv : 1;
+    if (o.teacher && op !== 'save') return fail('ครูไม่ต้องซื้อ ใส่ได้ทุกชิ้น', 'BAD');
+    var coins = wallet(o.xp) - (Number(o.spent) || 0) - (Number(o.petSpent) || 0) - (Number(o.kidSpent) || 0);
+    if (op === 'buy') {
+      var it = kidItem(o.item);
+      if (!it) return fail('ไม่พบของชิ้นนี้', 'BAD');
+      if (it.rank) return fail(it.label + 'เป็นรางวัลระดับนักกีฬา ได้ฟรีเมื่อถึง Lv.' + it.rank, 'RANK');
+      if (it.cost === 0 || k.own.indexOf(it.id) >= 0) return fail('มี' + it.label + 'แล้ว', 'OWNED');
+      if (coins < it.cost) return fail('เหรียญยังไม่พอ ขาดอีก ' + (it.cost - Math.max(0, coins)) + ' เหรียญ ไปทำภารกิจเก็บแต้มเพิ่มนะ', 'COINS');
+      k.own.push(it.id);
+      if (it.look) k.lk[it.key] = it.val; else k.wear[it.slot] = it.id;
+      paid = it.cost; res.item = it.id; res.label = it.label;
+    } else if (op === 'save') {
+      var lk = o.look, parts = typeof lk === 'string' ? lk.split('.') : null, next = {};
+      for (var i = 0; i < KID.keys.length; i++) {
+        var key = KID.keys[i], v = parts ? parts[i] : lk && lk[key];
+        if (v === undefined || v === null || v === '') v = k.lk[key];
+        var x = kidItem(key + ':' + v);
+        if (!x) return fail('ไม่พบ' + KID.names[key] + 'นี้', 'BAD');
+        if (!o.teacher && !kidHas(k, key, v)) return fail('ยังไม่มี' + x.label + ' ซื้อก่อนนะ', 'NOT_OWNED');
+        next[key] = v;
+      }
+      var wear = {}, w = o.wear || {};
+      for (var j = 0; j < KID.slots.length; j++) {
+        var slot = KID.slots[j], id = w[slot];
+        if (!id) continue;
+        var y = kidItem(id);
+        if (!y || y.look || y.slot !== slot) return fail('ไม่พบของชิ้นนี้', 'BAD');
+        if (o.teacher) { /* ครู: ใส่ได้ทุกชิ้น ไม่ต้องซื้อ */ }
+        else if (y.rank) { if (kidLv < y.rank) return fail('ถึง Lv.' + y.rank + ' ก่อน จะได้' + y.label + 'นะ', 'NOT_OWNED'); }
+        else if (k.own.indexOf(y.id) < 0) return fail('ยังไม่มี' + y.label + ' ซื้อก่อนนะ', 'NOT_OWNED');
+        wear[slot] = y.id;
+      }
+      if (parts && !parts[8]) next.g = kidGirlish(next) ? 'g' : 'b'; /* 6B-55 แอปรุ่นเก่าส่งมา 8 ช่อง */
+      k.lk = next; k.wear = wear;
+    } else return fail('ไม่รู้จักคำสั่งนี้', 'BAD');
+    k.made = true; res.paid = paid;
+    return { ok: true, kid: k, paid: paid, result: res };
+  }
 
   /* ฟักไข่ ซื้อไข่ใบใหม่ ตั้งชื่อ ให้ขนม ซื้อของ ใส่/ถอดของ
    * o = { pet, xp, spent: เหรียญที่ใช้สร้าง, petSpent, op, item, slot, name, today, rand: ค่าสุ่ม 0–1 } */
   function planPet(o) {
     var p = o.pet ? JSON.parse(JSON.stringify(o.pet)) : null, op = String(o.op || ''), paid = 0, res = { op: op };
-    var coins = (Number(o.xp && o.xp.total) || 0) - (Number(o.spent) || 0) - (Number(o.petSpent) || 0);
+    var coins = wallet(o.xp) - (Number(o.spent) || 0) - (Number(o.petSpent) || 0);
     var r = typeof o.rand === 'number' ? Math.min(0.999999, Math.max(0, o.rand)) : Math.random();
     var short = function (cost) { return fail('เหรียญยังไม่พอ ขาดอีก ' + (cost - Math.max(0, coins)) + ' เหรียญ ไปทำภารกิจเก็บแต้มเพิ่มนะ', 'COINS'); };
+    var total = Number(o.xp && o.xp.total) || 0, kidLv = o.xp && o.xp.level ? o.xp.level.lv : 1, before = p && !p.egg ? (p.plv || petLevel(p, total, kidLv).lv) : 0, same = false;
+    var moved = p ? petMigrate(p, total, kidLv) : false;
+    if (op === 'party' && !o.internal) return fail('ไม่รู้จักคำสั่งนี้', 'BAD');
     if (op === 'hatch') {
       if (p && !p.egg) return fail('มีน้องอยู่แล้ว', 'HAS_PET');
       if (p) { /* ฟักไข่ใบใหม่ที่ซื้อไว้: ได้ตัวใหม่ (ไม่ซ้ำตัวเดิม) ชื่อและของยังอยู่ */
         res.from = p.sp;
         var nx = petPick(r, p.sp);
         p.sp = nx.id; p.egg = 0; res.sp = p.sp; res.tier = nx.tier; res.again = true;
+        p.b = 0; p.x0 = total; p.e = 0; p.td = ''; p.tn = 0; p.pd = ''; before = 0; /* 6B-42 ตัวใหม่เริ่ม Lv.1 */
       } else {
         var sp = petPick(r, '');
-        p = { sp: sp.id, name: '', own: [], wear: {}, fed: { d: '', n: 0, last: '' }, rolls: 0, rollDay: '', rollN: 0, egg: 0, at: o.today };
+        p = { sp: sp.id, name: '', own: [], wear: {}, fed: { d: '', n: 0, last: '' }, rolls: 0, rollDay: '', rollN: 0, egg: 0, at: o.today, b: 0, x0: total, e: 0, td: '', tn: 0, pd: '', plv: 1 };
         res.sp = sp.id; res.tier = sp.tier;
       }
     } else {
@@ -2533,6 +3184,14 @@ var FQ = (function () {
         if (coins < PETS.snackCost) return short(PETS.snackCost);
         p.fed = { d: o.today, n: n + 1, last: sn.id };
         paid = PETS.snackCost; res.item = sn.id; res.left = PETS.snacksPerDay - n - 1;
+        p.e = (p.e || 0) + PETXP.feed; res.gain = PETXP.feed;
+      } else if (op === 'trick') { /* เล่นท่ากับน้อง: วันละ 10 ครั้งแรกได้ EXP (เกินแล้วเล่นได้ แต่ไม่ได้ EXP) */
+        var tn = p.td === o.today ? p.tn : 0;
+        if (tn >= PETXP.trickPerDay) { res.gain = 0; res.left = 0; same = true; }
+        else { p.td = o.today; p.tn = tn + 1; p.e = (p.e || 0) + PETXP.trick; res.gain = PETXP.trick; res.left = PETXP.trickPerDay - tn - 1; }
+      } else if (op === 'party') { /* อยู่ในปาร์ตี้ห้องพักผ่อน วันละครั้ง (เรียกจากหลังบ้านเท่านั้น) */
+        if (p.pd === o.today) { res.gain = 0; same = true; }
+        else { p.pd = o.today; p.e = (p.e || 0) + PETXP.party; res.gain = PETXP.party; }
       } else if (op === 'buy') {
         var w = petWear(String(o.item || ''));
         if (!w) return fail('ไม่พบของชิ้นนี้', 'BAD');
@@ -2553,7 +3212,57 @@ var FQ = (function () {
       } else return fail('ไม่รู้จักคำสั่งนี้', 'BAD');
     }
     res.paid = paid;
-    return { ok: true, pet: p, paid: paid, result: res };
+    if (!p.egg) {
+      var L = petLevel(p, total, kidLv);
+      if (p.plv !== L.lv || moved) same = false;
+      p.plv = L.lv; res.plv = L.lv; res.exp = L;
+      if (before && L.lv > before) { res.lvUp = L.lv; if (petStage(L.lv) > petStage(before)) res.grow = petStage(L.lv); }
+    }
+    return { ok: true, pet: p, paid: paid, result: res, same: same };
+  }
+
+  /* 6B-61 การเข้าใช้แอป: เก็บเป็นข้อความช่องเดียวต่อคน วันใหม่สุดอยู่หน้า
+   * "2026-11-30 07:45-19:20 x4, 2026-11-29 18:02-18:02 x1" = วันที่ เวลาเปิดครั้งแรก-ครั้งล่าสุด x จำนวนครั้ง
+   * ครั้งใหม่ = เปิดแอปห่างจากครั้งก่อนตั้งแต่ gap นาที (สลับหน้าจอไปมาติดกันนับเป็นครั้งเดียว) */
+  var SEEN_MAX = 400;
+  function seenSort(list) { return list.sort(function (x, y) { return x.d < y.d ? 1 : x.d > y.d ? -1 : 0; }); }
+  function seenParse(s) {
+    var out = [], got = {};
+    String(s == null ? '' : s).split(',').forEach(function (p) {
+      var m = /^\s*(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*x\s*(\d+)\s*$/.exec(p);
+      if (!m || got[m[1]]) return;
+      var a = minOfDay(m[2], -1), b = minOfDay(m[3], -1);
+      if (a < 0 || b < 0 || a >= 1440 || b >= 1440) return;
+      got[m[1]] = 1;
+      out.push({ d: m[1], a: hhmm(Math.min(a, b)), b: hhmm(Math.max(a, b)), n: Math.max(1, Number(m[4]) || 1) });
+    });
+    return seenSort(out).slice(0, SEEN_MAX);
+  }
+  function seenText(list) { return list.map(function (x) { return x.d + ' ' + x.a + '-' + x.b + ' x' + x.n; }).join(', '); }
+  function seenMark(s, day, hm, gap) {
+    var list = seenParse(s), t = minOfDay(hm, -1);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day)) || t < 0 || t >= 1440) return seenText(list);
+    var x = list.filter(function (o) { return o.d === day; })[0], at = hhmm(t);
+    if (!x) { list.push({ d: day, a: at, b: at, n: 1 }); seenSort(list); }
+    else {
+      var b = minOfDay(x.b, 0);
+      if (t - b >= (gap > 0 ? gap : 30)) x.n++;
+      if (t > b) x.b = at;
+      if (t < minOfDay(x.a, 0)) x.a = at;
+    }
+    return seenText(list.slice(0, SEEN_MAX));
+  }
+  /* สรุปให้ครู: เข้าล่าสุด เข้ากี่วัน (ทั้งหมด / 7 วัน / 30 วัน) เปิดกี่ครั้ง + รายวัน keep วันล่าสุด */
+  function seenView(s, today, keep) {
+    var list = seenParse(s), w = addDays(today, -6), m = addDays(today, -29), n = 0;
+    list.forEach(function (x) { n += x.n; });
+    return {
+      last: list.length ? list[0].d + ' ' + list[0].b : '', first: list.length ? list[list.length - 1].d : '',
+      days: list.length, times: n,
+      week: list.filter(function (x) { return x.d >= w && x.d <= today; }).length,
+      month: list.filter(function (x) { return x.d >= m && x.d <= today; }).length,
+      list: keep ? list.slice(0, keep) : []
+    };
   }
 
   /* แต้มรวมของนักเรียน 1 คน (ใช้คิดเหรียญ) */
@@ -2578,6 +3287,11 @@ var FQ = (function () {
     GAME: GAME, gameItem: gameItem, gameSize: gameSize, gameParse: gameParse, gameSpent: gameSpent, gameStars: gameStars, gameExtent: gameExtent,
     DUST: DUST, DUST_TASKS: DUST_TASKS, dustLevel: dustLevel, dustPick: dustPick, dustMerge: dustMerge, dustView: dustView, dustTaskFor: dustTaskFor, dustBlock: dustBlock, planDust: planDust,
     WISHES: WISHES, wishIds: wishIds, wishLabels: wishLabels, wishText: wishText, wishView: wishView, planWish: planWish,
+    LOUNGE: LOUNGE, minOfDay: minOfDay, hhmm: hhmm, seenParse: seenParse, seenMark: seenMark, seenView: seenView, chatOpenAt: chatOpenAt, chatNorm: chatNorm, chatClean: chatClean, chatCheck: chatCheck, loungeWho: loungeWho, planParty: planParty,
+    PETLV: PETLV, PETXP: PETXP, petLevel: petLevel, petMigrate: petMigrate,
+    QUIZ: QUIZ, QUIZ_RULE: QUIZ_RULE, quizPick: quizPick, quizOrder: quizOrder, quizShow: quizShow, miniParse: miniParse, miniLeft: miniLeft, miniAward: miniAward, miniAdd: miniAdd, MINI: MINI, TF: TF, FOODQ: FOODQ, GAMES: GAMES, miniGamePick: miniGamePick, miniGameView: miniGameView, miniGameScore: miniGameScore, miniTier: miniTier, miniActScore: miniActScore, BAT: BAT, batStats: batStats, batNew: batNew, batStart: batStart, batLive: batLive, batMove: batMove, batTick: batTick, batTurn: batTurn, batQuit: batQuit, batView: batView, batParse: batParse, batAward: batAward, batBoard: batBoard, batWeek: batWeek, batTeachPet: batTeachPet, batTeachFighter: batTeachFighter, batAi: batAi, batCpu: batCpu, batAwardT: batAwardT, batTeachDone: batTeachDone,
+    setRankCoin: setRankCoin, rankCoin: rankCoin, rankCoins: rankCoins, wallet: wallet,
+    KID: KID, kidItem: kidItem, kidParse: kidParse, kidData: kidData, kidCode: kidCode, kidView: kidView, kidCatalog: kidCatalog, planKid: planKid,
     PETS: PETS, petPick: petPick, petChance: petChance, petParse: petParse, petData: petData, petView: petView, petStage: petStage, planPet: planPet, checkPetName: checkPetName, petCatalog: petCatalog,
     gameView: gameView, planGame: planGame, modelCenter: modelCenter, planLike: planLike, likesGiven: likesGiven, gotParse: gotParse, gotAdd: gotAdd, heartsOf: heartsOf, signText: signText, gameBoard: gameBoard, xpOf: xpOf,
     CENTER: CENTER, centerParse: centerParse, centerCost: centerCost, centerRoundCost: centerRoundCost, centerSpent: centerSpent, centerSteps: centerSteps, centerAt: centerAt, centerNext: centerNext,
@@ -2598,7 +3312,7 @@ var TZ = 'Asia/Bangkok';
 var TAB = {
   settings: 'ตั้งค่า', roster: 'นักเรียน', quests: 'เควสบ้าน',
   logs: 'บันทึก', summary: 'สรุปดาว', missions: 'ภารกิจประจำวัน', done: 'ภารกิจที่ทำ', spot: 'สุ่มตรวจ',
-  cache: 'แคชระบบ', questions: 'คำถามสุขภาพ', events: 'อีเวนต์', extra: 'กิจกรรมเสริม', fitness: 'สมรรถภาพ', game: 'ศูนย์ฝึก', wish: 'สิ่งที่อยากได้'
+  cache: 'แคชระบบ', questions: 'คำถามสุขภาพ', events: 'อีเวนต์', extra: 'กิจกรรมเสริม', fitness: 'สมรรถภาพ', game: 'ศูนย์ฝึก', wish: 'สิ่งที่อยากได้', chat: 'แชท', seen: 'การเข้าใช้'
 };
 /* หัวคอลัมน์แท็บนักเรียน (นักเรียนสมัครเองจากหน้าเว็บ แบบโปรแกรมกระโดดเชือก) */
 var SC = {
@@ -2625,7 +3339,10 @@ var H = {
   /* คำตอบคำถามสุขภาพ ภารกิจอีเวนต์ที่เด็กกดทำเอง กำลังใจ และคลิปที่ดูครบ */
   extra: ['รหัส', 'เวลาที่ส่ง', 'วันที่ทำ', 'ห้อง', SC.sid, 'ประเภท', 'เรื่อง', 'คำตอบ', 'ผล', 'ครูตรวจ', 'หมายเหตุ'],
   wish: ['เวลาที่ส่ง', 'ห้อง', 'เลขที่', SC.sid, 'อยากได้', 'เล่าเพิ่ม', 'ได้แต้ม'],
-  game: [SC.sid, 'ห้อง', 'ข้อมูลศูนย์ฝึก', 'เหรียญที่ใช้สร้าง', 'ระดับศูนย์ฝึก', 'ถูกใจที่ได้', 'กดถูกใจวันนี้', 'เลเวล', 'น้องคู่หู', 'ชื่อน้อง', 'ข้อมูลน้อง', 'เหรียญที่ใช้กับน้อง', 'อัปเดตล่าสุด', 'ถูกใจจากใคร (ล่าสุด)', 'ป้ายต้อนรับ'],
+  chat: ['เวลา', 'ห้อง', 'เลขที่', SC.sid, 'ชื่อที่เพื่อนเห็น', 'ข้อความ', 'สถานะ', 'แจ้งครู', 'รหัสข้อความ'],
+  /* 6B-61 ระบบเขียนเองทุกครั้งที่นักเรียนเปิดแอป (คนละ 1 แถว) */
+  seen: [SC.sid, 'ห้อง', 'เข้าใช้ล่าสุด', 'จำนวนวันที่เข้า', 'รายวัน (วันที่ เวลาแรก-ล่าสุด x ครั้ง)'],
+  game: [SC.sid, 'ห้อง', 'ข้อมูลศูนย์ฝึก', 'เหรียญที่ใช้สร้าง', 'ระดับศูนย์ฝึก', 'ถูกใจที่ได้', 'กดถูกใจวันนี้', 'เลเวล', 'น้องคู่หู', 'ชื่อน้อง', 'ข้อมูลน้อง', 'เหรียญที่ใช้กับน้อง', 'อัปเดตล่าสุด', 'ถูกใจจากใคร (ล่าสุด)', 'ป้ายต้อนรับ', 'ตัวละคร', 'เหรียญที่ใช้กับตัวละคร', 'มินิเกม', 'ประลองน้อง'],
   fitness: [SC.sid, 'ห้อง', 'เลขที่', 'ภาคเรียน', 'นั่งงอตัว (ซม.)', 'ดันพื้น 30 วิ (ครั้ง)', 'ลุกนั่ง 60 วิ (ครั้ง)', 'ยืนยกเข่า 3 นาที (ครั้ง)', 'บันทึกเมื่อ']
 };
 /* ผลทดสอบสมรรถภาพ 4 รายการ (ไม่เก็บน้ำหนัก-ส่วนสูง) ค่ามากกว่า = ดีขึ้น */
@@ -2662,6 +3379,12 @@ var SETTING_ROWS = [
   ['พิกัดโรงเรียน (ละติจูด,ลองจิจูด)', 'dustPlace', '13.746,100.518', 'ใช้หาสถานีวัดฝุ่นที่ใกล้ที่สุด ค่าเริ่มต้นคือแถวหัวลำโพง คัดลอกพิกัดจาก Google Maps มาวางได้ เช่น 13.7465,100.5182'],
   ['รหัสสถานี Air4Thai (ไม่บังคับ)', 'dustStation', '', 'ว่างไว้ = ใช้สถานีที่ใกล้โรงเรียนที่สุด ใส่รหัส เช่น bkp97t = ใช้สถานีนี้เสมอ'],
   ['ป๊อปอัป สิ่งที่อยากได้ (ช่วงทดลอง)', 'wishOn', 'เปิด', 'เปิด = เด็กที่ยังไม่เคยตอบเห็นป๊อปอัปถามสิ่งที่อยากได้ วันละครั้ง (กดไว้ทีหลังได้) คำตอบอยู่ในแท็บ สิ่งที่อยากได้ · ปิด = ไม่เด้ง'],
+  ['ห้องพักผ่อน (แชท ปาร์ตี้)', 'loungeOn', 'เปิด', 'เปิด = เด็กเห็นเพื่อนที่ออนไลน์ แชท และปาร์ตี้ร่วมกันได้ (ทั้งโรงเรียน) · ปิด = ซ่อนห้องพักผ่อน · แชทเก็บไว้ในแท็บ แชท'],
+  ['ห้องพักผ่อน: แชทได้ตั้งแต่', 'chatFrom', '06:00', 'เวลาเริ่มส่งข้อความได้ (ชั่วโมง:นาที) นอกเวลา เข้าห้องได้แต่ส่งข้อความและเริ่มปาร์ตี้ไม่ได้'],
+  ['ห้องพักผ่อน: แชทได้ถึง', 'chatTo', '20:00', 'หลังเวลานี้ส่งข้อความไม่ได้'],
+  ['ปาร์ตี้: ได้แต้ม (วันละครั้ง)', 'xpParty', 20, 'อยู่ในปาร์ตี้ได้แต้มวันละครั้ง ครูใส่ ไม่นับ ในแท็บกิจกรรมเสริม = ไม่ให้แต้มแถวนั้น'],
+  ['ปาร์ตี้: ต้องออนไลน์อย่างน้อย (คน)', 'partyMin', 3, 'จำนวนคนในห้องพักผ่อนที่ต้องมีถึงจะเริ่มปาร์ตี้ได้'],
+  ['ประลองน้อง (สู้สดในห้องพักผ่อน)', 'batOn', 'เปิด', 'เปิด = เด็กแตะเพื่อนในห้องพักผ่อนแล้วท้าประลองน้องได้ ชนะ 5 เหรียญ 3 ถ้วย แพ้ 2 เหรียญ 1 ถ้วย (นับวันละ 5 ครั้ง) · ปิด = ไม่มีปุ่มท้าประลอง ผลอยู่ในแท็บศูนย์ฝึก คอลัมน์ ประลองน้อง'],
   ['สิ่งที่อยากได้: ตอบครั้งแรกได้แต้ม', 'xpWish', 20, 'ได้ครั้งเดียว ตอบครั้งต่อไปไม่ได้แต้มเพิ่ม (บอกได้วันละครั้ง) ครูใส่ ไม่นับ ในแท็บกิจกรรมเสริม = ไม่ให้แต้มแถวนั้น'],
   ['ภารกิจนักสู้ฝุ่น: ได้แต้ม', 'xpDust', 10, 'วันฝุ่นเยอะ เด็กได้ภารกิจพิเศษ 1 ข้อ ทำครบ 3 วันได้สติกเกอร์นักสู้ฝุ่น'],
   ['โบนัสไฟต่อเนื่อง 3 วัน', 'xpStreak3', 15, 'บันทึกการขยับติดกันครบ 3 วัน ได้ 1 ครั้งต่อรอบ'],
@@ -2684,7 +3407,7 @@ var SETTING_ROWS = [
   ['ภาคเรียนปัจจุบัน (ผลสมรรถภาพ)', 'termNow', '2/2569', 'รูปแบบ ภาคเรียน/ปี พ.ศ. เช่น 2/2569 ใช้ตอนครูกรอกผลสมรรถภาพในแอป'],
   ['การเดินทางของโรงเรียน: ก้าวต่อ 1 นาที', 'stepsPerMin', 100, 'จอใหญ่และแอปเด็กแปลงนาทีที่ทั้งโรงเรียนขยับรวมกันเป็นก้าว (ก้าวละประมาณ 0.5 เมตร) แล้วพาเที่ยวไทย อาเซียน รอบโลก ใส่ 50–200']
 ];
-var TEXT_SETTINGS = ['programStart', 'levelXp', 'xpMissionDiff', 'diffUnlock', 'dayBadges', 'termNow', 'dustOn', 'dustFrom', 'dustPlace', 'dustStation', 'wishOn'];
+var TEXT_SETTINGS = ['programStart', 'levelXp', 'xpMissionDiff', 'diffUnlock', 'dayBadges', 'termNow', 'dustOn', 'dustFrom', 'dustPlace', 'dustStation', 'wishOn', 'loungeOn', 'chatFrom', 'chatTo', 'batOn'];
 /* ป้ายเก่าในแท็บตั้งค่าของชีตที่ติดตั้งก่อนเปลี่ยนเป็นคลิป: ยังอ่านค่าได้ ไม่ต้องแก้ชีต */
 var SETTING_ALIASES = {
   'แต้มภารกิจวิดีโอประจำสัปดาห์': 'xpMissionVideo', 'โบนัสแนบรูป': 'xpPhotoBonus', 'รับรูปและวิดีโอ': 'proofOn',
@@ -2887,6 +3610,11 @@ function route_(req) {
     case 'event': return apiExtra_(req, 'event');
     case 'dust': return apiExtra_(req, 'dust');
     case 'wish': return apiExtra_(req, 'wish');
+    case 'lounge': return apiLounge_(req);
+    case 'lsay': return apiLoungeSay_(req);
+    case 'lparty': return apiLoungeParty_(req);
+    case 'ljoin': return apiLoungeJoin_(req);
+    case 'lreport': return apiLoungeReport_(req);
     case 'profile': return apiProfile_(req);
     case 'photo': return apiPhoto_(req, false);
     case 'photodel': return apiPhoto_(req, true);
@@ -2902,6 +3630,10 @@ function route_(req) {
     case 'glike': return apiGameVisit_(req, true);
     case 'gsign': return apiGameSign_(req);
     case 'pet': return apiPet_(req);
+    case 'kid': return apiKid_(req);
+    case 'lquiz': return apiQuiz_(req);
+    case 'lgame': return apiMiniGame_(req);
+    case 'bchal': case 'bans': case 'bmove': case 'bstate': case 'bquit': case 'bleague': return apiBattle_(req);
     case 'tphotos': return teacherApi_(req, teacherPhotos_);
     case 'tphoto': return teacherApi_(req, teacherPhoto_);
     case 'tpetnames': return teacherApi_(req, teacherPetNames_);
@@ -2921,6 +3653,10 @@ function route_(req) {
     case 'tcentersave': return teacherApi_(req, teacherCenterSave_);
     case 'tboard': return teacherApi_(req, teacherBoard_);
     case 'tstarph': return teacherApi_(req, teacherStarPhotos_);
+    case 'tchat': return teacherApi_(req, teacherChat_);
+    case 'tkid': return teacherApi_(req, teacherKid_);
+    case 'tchatdel': return teacherApi_(req, teacherChatDel_);
+    case 'tchatmute': return teacherApi_(req, teacherChatMute_);
     case 'troom': return teacherApi_(req, teacherRoom_);
     case 'trank': return teacherApi_(req, teacherRank_);
     default: return FQ.fail('ไม่รู้จักคำสั่งนี้', 'BAD');
@@ -2986,6 +3722,7 @@ function signIn_(fn, req) {
     if (!res.ok) return res;
     var a = auth_(c, { token: res.token });
     if (!a.ok) return a;
+    markSeen_(a.student);
     var st = status_(c, a, loadMine_(c, a));
     st.token = res.token;
     return st;
@@ -2997,6 +3734,7 @@ function apiStatus_(req) {
     var c = loadApi_();
     var a = auth_(c, req);
     if (!a.ok) return a;
+    markSeen_(a.student);
     return status_(c, a, loadMine_(c, a));
   });
 }
@@ -3096,10 +3834,10 @@ function apiExtra_(req, kind) {
           settings: c.settings, klass: a.klass, student: a.student, logs: mine.logs, done: mine.done, extra: mine.extra,
           events: c.events, questions: c.questions, pool: c.pool, quests: c.quests, todayKey: todayKey_(), id: cid || newId_(),
           entry: kind === 'quiz' ? { choice: req && req.choice } : kind === 'clip' ? ((req && req.entry) || {}) :
-            kind === 'wish' ? { wants: req && req.wants, text: req && req.text } : { event: req && req.event, task: req && req.task },
+            kind === 'wish' ? { wants: req && req.wants, text: req && req.text } : kind === 'party' ? { party: req && req.id } : { event: req && req.event, task: req && req.task },
           dust: c.dust
         };
-        plan = kind === 'quiz' ? FQ.planQuiz(o) : kind === 'clip' ? FQ.planClip(o) : kind === 'dust' ? FQ.planDust(o) : kind === 'wish' ? FQ.planWish(o) : FQ.planEvent(o);
+        plan = kind === 'quiz' ? FQ.planQuiz(o) : kind === 'clip' ? FQ.planClip(o) : kind === 'dust' ? FQ.planDust(o) : kind === 'wish' ? FQ.planWish(o) : kind === 'party' ? FQ.planParty(o) : FQ.planEvent(o);
         if (!plan.ok) return plan;
         writeExtra_(mine.xt, plan.rec, nowText_());
         if (kind === 'wish') writeWish_(a, plan);
@@ -3113,6 +3851,317 @@ function apiExtra_(req, kind) {
     st.result = plan.result;
     return st;
   });
+}
+
+/* ===== 6B-41 ห้องพักผ่อน (ทั้งโรงเรียน) =====
+ * ข้อมูลสด (คนออนไลน์ ข้อความล่าสุด ปาร์ตี้) อยู่ใน CacheService ไม่เขียนชีตทุกครั้งที่หน้าจอถาม
+ * ข้อความทุกข้อความลงแท็บ แชท ให้ครูอ่านย้อนหลัง · ล็อกแยก (document lock) ไม่แย่งกับการบันทึกอื่นของแอป */
+var LZ = { idx: 'lzi', msg: 'lzm', party: 'lzpt', set: 'lzs', user: 'lzu_', rate: 'lzr_', day: 'lzd_', ttl: 21600 };
+var CHAT_NOTE = 'ข้อความแชทห้องพักผ่อน (ทั้งโรงเรียน) เพื่อนเห็นแค่ชื่อเล่นหรือเลขที่ ครูอ่านได้ทั้งหมด\nสถานะ ถูกกรอง = ระบบไม่ส่งให้เพื่อนเห็น · ลบหรือปิดแชทรายคน ทำในโหมดครู เมนู แชทห้องพักผ่อน';
+function lzCache_() { return CacheService.getScriptCache(); }
+function lzGet_(cache, key, def) {
+  try { var v = cache.get(key); return v ? JSON.parse(v) : def; } catch (e) { return def; }
+}
+function lzPut_(cache, key, val, ttl) { try { cache.put(key, JSON.stringify(val), ttl || LZ.ttl); } catch (e) {} }
+function lzLock_(fn) {
+  var lock = null;
+  try { lock = LockService.getDocumentLock(); } catch (e) {}
+  if (!lock) lock = LockService.getScriptLock();
+  var got = true;
+  if (lock.tryLock) got = lock.tryLock(6000); else lock.waitLock(6000);
+  if (!got) return FQ.fail('ห้องพักผ่อนคนเยอะมาก ลองอีกครั้งนะ', 'BUSY');
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+/* ตั้งค่าห้องพักผ่อน (เก็บไว้ 60 วินาที ครูแก้แท็บตั้งค่าแล้วมีผลภายใน 1 นาที) */
+function lzSettings_(cache) {
+  var v = lzGet_(cache, LZ.set, null);
+  if (v) return v;
+  var s = readSettings_();
+  v = { loungeOn: s.loungeOn, chatFrom: s.chatFrom, chatTo: s.chatTo, xpParty: s.xpParty, partyMin: s.partyMin, batOn: s.batOn !== false };
+  lzPut_(cache, LZ.set, v, 60);
+  return v;
+}
+function lzMuted_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('LZ_MUTE') || '[]'); } catch (e) { return []; }
+}
+/* ตรวจตั๋วแบบเร็ว: จำผลตรวจเต็ม 10 นาที (หน้าห้องพักผ่อนถามทุกไม่กี่วินาที ไม่อ่านรายชื่อทุกครั้ง) */
+/* 6B-44 ครูในห้องพักผ่อน: ชื่อเล่นที่ครูตั้งเอง + ตัวละครครู (แต่งได้ทุกชิ้น เลือกระดับเอง) เก็บใน Script Properties */
+function lzTeacher_() {
+  var x = {};
+  try { x = JSON.parse(PropertiesService.getScriptProperties().getProperty('LZ_TEACHER') || '{}') || {}; } catch (e) { x = {}; }
+  return { n: String(x.n || 'คุณครู'), kid: FQ.kidParse(x.kid || '', true), lv: Math.max(1, Math.min(10, Math.round(Number(x.lv) || 10))), pet: FQ.batTeachPet(x.pet) };
+}
+function lzIsTeacher_(token) {
+  var hash = PropertiesService.getScriptProperties().getProperty('TEACHER_HASH');
+  return !!hash && !!token && token === teacherToken_(hash);
+}
+function lzAuth_(req, cache) {
+  var token = String((req && req.token) || '');
+  if (token.indexOf('.') < 0 || /^T/.test(token)) {
+    var tu = lzGet_(cache, LZ.user + 'T', null);
+    if (tu && tu.t === token) return { ok: true, me: tu };
+    if (lzIsTeacher_(token)) {
+      var T = lzTeacher_();
+      tu = { t: token, sid: 'T', k: 'T', n: T.n, r: 'ครู', o: '', c: '', no: '', x: FQ.kidCode(T.kid, T.lv), pt: T.pet.sp, teacher: 1 };
+      lzPut_(cache, LZ.user + 'T', tu, 600);
+      return { ok: true, me: tu };
+    }
+  }
+  var sid = normSid_(token.split('.')[0]);
+  if (!sid) return FQ.fail('กรุณาเข้าสู่ระบบใหม่', 'AUTH');
+  var u = lzGet_(cache, LZ.user + sid, null);
+  if (u && u.t === token) return { ok: true, me: u };
+  var a = authToken_(token);
+  if (!a.ok) return a;
+  var st = a.student;
+  if (!st.classId) return FQ.fail('ข้อมูลชั้นหรือห้องไม่ครบ ให้บอกครู', 'NO_CLASS');
+  var w = FQ.loungeWho(st), g = null;
+  try { g = gameRowOf_(gameSheet_(false), sid); } catch (e) {}
+  u = { t: token, sid: sid, k: cardKey_(sid), n: w.n, r: w.r, o: w.o, c: w.c, no: st.no || '', x: FQ.kidCode(g ? g.kid : null, g ? g.lv : 1), pt: g && g.pet && !g.pet.egg ? g.pet.sp : '' };
+  lzPut_(cache, LZ.user + sid, u, 600);
+  lzPut_(cache, 'lzk_' + u.k, sid, 3600); /* 6B-48 ท้าประลองด้วยรหัสการ์ด (หน้าเว็บไม่เห็นเลขประจำตัวเพื่อน) */
+  return { ok: true, me: u };
+}
+/* ออนไลน์ = ถามหลังบ้านภายใน 75 วินาที · จดใหม่ทุก 30 วินาที (เขียนใต้ล็อกแยก) */
+function lzBeat_(cache, me, now, force, inr) {
+  var idx = lzGet_(cache, LZ.idx, {});
+  var mine = idx[me.k];
+  /* 6B-48 inr = อยู่ในหน้าห้องพักผ่อนจริง (ไม่ใช่แค่แอบดูจำนวนคนจากหน้าอื่น) ใช้บอกว่าท้าประลองได้ */
+  inr = inr === undefined ? (mine ? mine[7] || 0 : 1) : inr ? 1 : 0;
+  if (!force && mine && now - mine[0] < FQ.LOUNGE.beatMs && mine[1] === me.n && mine[3] === me.o && mine[4] === me.c && mine[5] === (me.x || '') && (mine[6] || '') === (me.pt || '') && (mine[7] || 0) === inr) return idx;
+  var res = lzLock_(function () {
+    var x = lzGet_(cache, LZ.idx, {});
+    Object.keys(x).forEach(function (k) { if (now - x[k][0] > FQ.LOUNGE.onlineMs * 2) delete x[k]; });
+    x[me.k] = [now, me.n, me.r, me.o, me.c, me.x || '', me.pt || '', inr, me.sid || ''];
+    lzPut_(cache, LZ.idx, x);
+    return { ok: true, idx: x };
+  });
+  return res.ok ? res.idx : idx;
+}
+function lzOnline_(idx, now, meK) {
+  return Object.keys(idx).filter(function (k) { return now - idx[k][0] <= FQ.LOUNGE.onlineMs; })
+    .map(function (k) { var e = idx[k]; return { k: k, n: e[1], r: e[2], o: e[3], c: e[4], x: e[5] || '', me: k === meK, t: e[0], tc: k === 'T' ? 1 : 0, p: e[6] || '', in: e[7] ? 1 : 0 }; })
+    .sort(function (a, b) { return (b.me ? 1 : 0) - (a.me ? 1 : 0) || b.tc - a.tc || b.t - a.t; })
+    .map(function (x) { delete x.t; return x; });
+}
+function chatSheet_() {
+  var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(TAB.chat);
+  if (sh) return sh;
+  sh = ss.insertSheet(TAB.chat);
+  sh.getRange(1, 1, 1, H.chat.length).setValues([H.chat]);
+  header_(sh, H.chat.length);
+  sh.getRange(1, 6).setNote(CHAT_NOTE);
+  [150, 60, 60, 110, 130, 380, 150, 110, 120].forEach(function (w, i) { try { sh.setColumnWidth(i + 1, w); } catch (e) {} });
+  return sh;
+}
+/* ข้อความล่าสุด: ถ้าแคชหาย ดึงจากท้ายแท็บ แชท (เฉพาะที่ส่งแล้ว ภายใน 12 ชั่วโมง) */
+function lzMsgs_(cache) {
+  var m = lzGet_(cache, LZ.msg, null);
+  if (m) return m;
+  m = { seq: Date.now(), list: [] };
+  try {
+    var sh = SpreadsheetApp.getActive().getSheetByName(TAB.chat);
+    if (sh && sh.getLastRow() > 1) {
+      var n = Math.min(80, sh.getLastRow() - 1), rows = sh.getRange(sh.getLastRow() - n + 1, 1, n, H.chat.length).getValues(), cut = Date.now() - 12 * 3600e3;
+      var who = {};
+      rows.forEach(function (r) {
+        var d = timeOf_(typeof r[0] === 'string' ? r[0].replace(/^'/, '') : r[0]), t = d ? d.getTime() : 0;
+        if (String(r[6]) !== 'ส่งแล้ว' || !t || t < cut) return;
+        var sid = normSid_(r[3]);
+        if (!who[sid]) who[sid] = cardKey_(sid);
+        m.list.push([String(r[8]), t, who[sid], String(r[4]), String(r[1]), String(r[5])]);
+      });
+      m.list = m.list.slice(-FQ.LOUNGE.keepMsgs);
+    }
+  } catch (e) {}
+  lzPut_(cache, LZ.msg, m);
+  return m;
+}
+function lzPartyView_(p, now) {
+  if (!p || !p.until) return null;
+  if (now >= p.until) return { id: p.id, over: true, next: Math.max(0, p.until + FQ.LOUNGE.partyGapMs - now) };
+  return { id: p.id, by: p.by, left: p.until - now, ms: FQ.LOUNGE.partyMs };
+}
+/* หน้าห้องพักผ่อนถามทุกไม่กี่วินาที (peek = หน้าอื่นของแอปถามแค่จำนวนคนออนไลน์ทุก 1 นาที) */
+function apiLounge_(req) {
+  return safe_(function () {
+    var cache = lzCache_(), s = lzSettings_(cache);
+    if (!s.loungeOn) return { ok: true, on: false };
+    var a = lzAuth_(req, cache);
+    if (!a.ok) return a;
+    var me = a.me, now = Date.now(), idx = lzBeat_(cache, me, now, false, !(req && req.peek)), online = lzOnline_(idx, now, me.k);
+    var nowMin = FQ.minOfDay(Utilities.formatDate(new Date(now), TZ, 'HH:mm'), 0), open = FQ.chatOpenAt(s, nowMin);
+    var base = { ok: true, on: true, count: online.length, me: me.k, chat: { open: open, from: FQ.hhmm(s.chatFrom), to: FQ.hhmm(s.chatTo) }, partyMin: s.partyMin, xpParty: s.xpParty };
+    base.teacher = online.some(function (x) { return x.tc; });
+    base.batOn = s.batOn !== false;
+    if (base.batOn) base.bat = batPeek_(cache, me, now);
+    if (req && req.peek) { base.online = online.slice(0, 6); return base; }
+    if (base.batOn) base.tpet = lzTPet_(cache); /* 6B-51 น้องของครู (ให้นักเรียนท้า) */
+    var m = lzMsgs_(cache), since = Number(req && req.since) || 0;
+    base.online = online.slice(0, 80);
+    base.more = Math.max(0, online.length - 80);
+    base.msgs = m.list.filter(function (x) { return x[1] > since || !since; }).map(function (x) { return { id: x[0], t: x[1], k: x[2], n: x[3], r: x[4], text: x[5], me: x[2] === me.k, tc: x[2] === 'T' ? 1 : 0 }; });
+    base.isTeacher = !!me.teacher;
+    base.since = m.list.length ? m.list[m.list.length - 1][1] : since;
+    base.muted = lzMuted_().indexOf(me.sid) >= 0;
+    base.party = lzPartyView_(lzGet_(cache, LZ.party, null), now);
+    base.now = now;
+    return base;
+  });
+}
+function apiLoungeSay_(req) {
+  return safe_(function () {
+    var cache = lzCache_(), s = lzSettings_(cache);
+    if (!s.loungeOn) return FQ.fail('ตอนนี้ครูปิดห้องพักผ่อนไว้', 'OFF');
+    var a = lzAuth_(req, cache);
+    if (!a.ok) return a;
+    var me = a.me, now = Date.now();
+    var T = !!me.teacher; /* ครู: พิมพ์ได้ทุกเวลา ไม่จำกัดจำนวน (ยังผ่านตัวกรองคำเหมือนเด็ก) */
+    if (!T && !FQ.chatOpenAt(s, FQ.minOfDay(Utilities.formatDate(new Date(now), TZ, 'HH:mm'), 0))) return FQ.fail('แชทได้ช่วง ' + FQ.hhmm(s.chatFrom) + '–' + FQ.hhmm(s.chatTo) + ' น. นะ', 'CLOSED');
+    if (!T && lzMuted_().indexOf(me.sid) >= 0) return FQ.fail('ครูปิดแชทของเธอไว้ชั่วคราว', 'MUTED');
+    var last = Number(cache.get(LZ.rate + me.sid)) || 0;
+    if (!T && now - last < FQ.LOUNGE.gapMs) return FQ.fail('พิมพ์ช้า ๆ หน่อยนะ รออีกนิด', 'SLOW');
+    var dayKey = LZ.day + me.sid + '_' + todayKey_(), dayN = Number(cache.get(dayKey)) || 0;
+    if (!T && dayN >= FQ.LOUNGE.dayMax) return FQ.fail('วันนี้แชทครบ ' + FQ.LOUNGE.dayMax + ' ข้อความแล้ว พรุ่งนี้คุยกันต่อนะ', 'DAYMAX');
+    var chk = FQ.chatCheck(req && req.text), id = 'c' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36);
+    var status = chk.ok ? 'ส่งแล้ว' : chk.code === 'BAD' ? 'ถูกกรอง (คำไม่สุภาพ)' : chk.code === 'CONTACT' ? 'ถูกกรอง (ข้อมูลติดต่อ)' : '';
+    try { cache.put(LZ.rate + me.sid, String(now), 60); } catch (e) {}
+    if (status) {
+      try { chatSheet_().appendRow(["'" + nowText_(), me.r, me.no, "'" + me.sid, cleanText_(me.n, 40), cleanText_(FQ.chatClean(req && req.text), 200), status, '', id]); } catch (e) {}
+    }
+    if (!chk.ok) return chk;
+    var res = lzLock_(function () {
+      var m = lzMsgs_(cache);
+      m.list.push([id, now, me.k, me.n, me.r, chk.text]);
+      m.list = m.list.slice(-FQ.LOUNGE.keepMsgs);
+      lzPut_(cache, LZ.msg, m);
+      return { ok: true };
+    });
+    if (!res.ok) return res;
+    try { cache.put(dayKey, String(dayN + 1), 86400); } catch (e) {}
+    lzBeat_(cache, me, now, false);
+    return { ok: true, msg: { id: id, t: now, k: me.k, n: me.n, r: me.r, text: chk.text, me: true, tc: me.teacher ? 1 : 0 } };
+  });
+}
+function apiLoungeParty_(req) {
+  return safe_(function () {
+    var cache = lzCache_(), s = lzSettings_(cache);
+    if (!s.loungeOn) return FQ.fail('ตอนนี้ครูปิดห้องพักผ่อนไว้', 'OFF');
+    var a = lzAuth_(req, cache);
+    if (!a.ok) return a;
+    var me = a.me, now = Date.now();
+    if (!me.teacher && !FQ.chatOpenAt(s, FQ.minOfDay(Utilities.formatDate(new Date(now), TZ, 'HH:mm'), 0))) return FQ.fail('ปาร์ตี้ได้ช่วง ' + FQ.hhmm(s.chatFrom) + '–' + FQ.hhmm(s.chatTo) + ' น. นะ', 'CLOSED');
+    var idx = lzBeat_(cache, me, now, true), online = lzOnline_(idx, now, me.k);
+    if (online.length < s.partyMin) return FQ.fail('ต้องมีเพื่อนออนไลน์อย่างน้อย ' + s.partyMin + ' คนถึงจะเริ่มปาร์ตี้ได้', 'FEW');
+    return lzLock_(function () {
+      var p = lzGet_(cache, LZ.party, null);
+      if (p && now < p.until) return { ok: true, party: lzPartyView_(p, now), already: true };
+      if (p && now < p.until + FQ.LOUNGE.partyGapMs) return FQ.fail('ปาร์ตี้เพิ่งจบ พักแป๊บนึงแล้วค่อยเริ่มใหม่นะ', 'COOL');
+      p = { id: 'p' + now.toString(36), by: me.n, start: now, until: now + FQ.LOUNGE.partyMs };
+      lzPut_(cache, LZ.party, p, 3600);
+      return { ok: true, party: lzPartyView_(p, now) };
+    });
+  });
+}
+/* ได้แต้มปาร์ตี้: ปาร์ตี้ต้องกำลังเล่นอยู่ (หรือเพิ่งจบไม่เกิน 30 วินาที) และเด็กออนไลน์อยู่ในห้อง */
+function apiLoungeJoin_(req) {
+  return safe_(function () {
+    var cache = lzCache_(), s = lzSettings_(cache);
+    if (!s.loungeOn) return FQ.fail('ตอนนี้ครูปิดห้องพักผ่อนไว้', 'OFF');
+    var a = lzAuth_(req, cache);
+    if (!a.ok) return a;
+    var now = Date.now(), p = lzGet_(cache, LZ.party, null), idx = lzGet_(cache, LZ.idx, {});
+    if (!p || String(p.id) !== String(req && req.id) || now < p.start || now > p.until + 30000) return FQ.fail('ปาร์ตี้นี้จบไปแล้ว', 'OVER');
+    var mine = idx[a.me.k];
+    if (!mine || now - mine[0] > FQ.LOUNGE.onlineMs) return FQ.fail('ต้องอยู่ในห้องพักผ่อนตอนปาร์ตี้นะ', 'AWAY');
+    if (a.me.teacher) return { ok: true, teacher: true };
+    var out = apiExtra_(req, 'party');
+    if (out && out.ok) { try { out.pet = petParty_(req); } catch (e) {} }
+    return out;
+  });
+}
+/* 6B-42 อยู่ในปาร์ตี้ = น้องคู่หูได้ EXP วันละครั้ง (ไม่มีน้อง/ยังเป็นไข่ = ข้าม) */
+function petParty_(req) {
+  var c = loadApi_(), a = auth_(c, req);
+  if (!a.ok) return null;
+  var xp = xpNow_(c, a, loadMine_(c, a)), sid = a.student.sid, out = null;
+  withLock_(function () {
+    var sh = gameSheet_(false), r = gameRowOf_(sh, sid);
+    if (!r || !r.pet || r.pet.egg) return { ok: true };
+    var plan = FQ.planPet({ pet: r.pet, xp: xp, spent: FQ.centerSpent(FQ.centerParse(r.layout)), petSpent: otherSpent_(r), op: 'party', internal: true, today: todayKey_() });
+    if (!plan.ok) return plan;
+    if (!plan.same) gameWrite_(sh, r, sid, a.klass.id, { pet: plan.pet });
+    out = { gain: plan.result.gain || 0, plv: plan.result.plv, lvUp: plan.result.lvUp || 0 };
+    return { ok: true };
+  });
+  return out;
+}
+function apiLoungeReport_(req) {
+  return safe_(function () {
+    var cache = lzCache_(), a = lzAuth_(req, cache);
+    if (!a.ok) return a;
+    var id = String((req && req.id) || '');
+    if (!/^c[0-9a-z]{4,20}$/.test(id)) return FQ.fail('ไม่พบข้อความนี้', 'BAD');
+    var sh = SpreadsheetApp.getActive().getSheetByName(TAB.chat);
+    var hit = sh ? sh.getRange(2, 9, Math.max(1, sh.getLastRow() - 1), 1).createTextFinder(id).matchEntireCell(true).findNext() : null;
+    if (!hit) return FQ.fail('ไม่พบข้อความนี้', 'BAD');
+    var cell = sh.getRange(hit.getRow(), 8), n = (Number(String(cell.getValue()).replace(/\D/g, '')) || 0) + 1;
+    cell.setValue('แจ้งครู ' + n + ' ครั้ง');
+    return { ok: true };
+  });
+}
+/* โหมดครู: อ่านแชทล่าสุด (ชื่อจริงเห็นเฉพาะครู) ลบข้อความ ปิด/เปิดแชทรายคน */
+/* 6B-44 ตัวละครครู: ดู (ไม่มี op) · บันทึก (op save: look wear n lv) · แต่งได้ทุกชิ้นฟรี เลือกระดับ 1–10 เอง */
+function teacherKid_(req) {
+  var T = lzTeacher_(), op = String(req.op || '');
+  if (op === 'save') {
+    var nick = FQ.chatClean(req.n || '').slice(0, 16), chk = FQ.chatCheck(nick);
+    if (!nick || !chk.ok) return FQ.fail('ชื่อเล่นครูใช้ไม่ได้ ลองชื่ออื่นนะ', 'NICK');
+    var plan = FQ.planKid({ kid: T.kid, teacher: true, op: 'save', look: req.look, wear: req.wear });
+    if (!plan.ok) return plan;
+    T = { n: nick, kid: plan.kid, lv: Math.max(1, Math.min(10, Math.round(Number(req.lv) || T.lv))), pet: req.pet ? FQ.batTeachPet(req.pet) : T.pet };
+    PropertiesService.getScriptProperties().setProperty('LZ_TEACHER', JSON.stringify({ n: T.n, kid: FQ.kidData(T.kid), lv: T.lv, pet: T.pet }));
+    try { var lc = lzCache_(); lc.remove(LZ.user + 'T'); lc.remove('lz_tpet'); } catch (e) {}
+  }
+  var out = { ok: true, n: T.n, lv: T.lv, kid: FQ.kidView(T.kid, T.lv), pet: T.pet }; /* 6B-51 น้องของครู */
+  if (req.cat) { out.cat = FQ.kidCatalog(); var pc = FQ.petCatalog(); out.pcat = { species: pc.species, wear: pc.wear, tiers: pc.tiers }; }
+  return out;
+}
+function teacherChat_(req) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(TAB.chat), out = [], muted = lzMuted_();
+  var names = {};
+  readRoster_().forEach(function (x) { names[x.sid] = { name: x.name, room: x.classId, no: x.no }; });
+  if (sh && sh.getLastRow() > 1) {
+    var n = Math.min(200, sh.getLastRow() - 1), rows = sh.getRange(sh.getLastRow() - n + 1, 1, n, H.chat.length).getValues();
+    rows.reverse().forEach(function (r) {
+      var isT = String(r[3]).replace(/^'/, '') === 'T', sid = isT ? 'T' : normSid_(r[3]), who = isT ? { name: 'ครู (ข้อความของครูเอง)' } : names[sid] || {};
+      out.push({ id: String(r[8]), at: String(r[0]).replace(/^'/, ''), room: String(r[1]), no: String(r[2]), sid: sid, real: who.name || '', n: String(r[4]), text: String(r[5]), status: String(r[6]), report: String(r[7]), muted: muted.indexOf(sid) >= 0 });
+    });
+  }
+  return { msgs: out, muted: muted.map(function (sid) { var w = names[sid] || {}; return { sid: sid, real: w.name || '', room: w.room || '', no: w.no || '' }; }) };
+}
+function teacherChatDel_(req) {
+  var id = String(req.id || '');
+  if (!/^c[0-9a-z]{4,20}$/.test(id)) return FQ.fail('ไม่พบข้อความนี้', 'BAD');
+  var cache = lzCache_();
+  lzLock_(function () {
+    var m = lzMsgs_(cache);
+    m.list = m.list.filter(function (x) { return x[0] !== id; });
+    lzPut_(cache, LZ.msg, m);
+    return { ok: true };
+  });
+  var sh = SpreadsheetApp.getActive().getSheetByName(TAB.chat);
+  var hit = sh ? sh.getRange(2, 9, Math.max(1, sh.getLastRow() - 1), 1).createTextFinder(id).matchEntireCell(true).findNext() : null;
+  if (hit) sh.getRange(hit.getRow(), 7).setValue('ครูลบ');
+  return { ok: true, id: id };
+}
+function teacherChatMute_(req) {
+  var sid = normSid_(req.sid), props = PropertiesService.getScriptProperties(), L = lzMuted_();
+  if (!sid) return FQ.fail('ไม่พบนักเรียน', 'BAD');
+  L = L.filter(function (x) { return x !== sid; });
+  if (req.on) L.push(sid);
+  props.setProperty('LZ_MUTE', JSON.stringify(L));
+  return { ok: true, sid: sid, muted: !!req.on };
 }
 
 /* 6B-39 แท็บ สิ่งที่อยากได้: ครูอ่านคนเดียว (สร้างเองครั้งแรกที่มีคนตอบ) */
@@ -3401,7 +4450,7 @@ function apiCard_(req, cheer) {
  * แท็บศูนย์ฝึก 1 แถวต่อนักเรียน 1 คน ระบบสร้างแท็บและแถวเองเมื่อเด็กสร้างของชิ้นแรก ครูไม่ต้องตั้งค่า
  * เหรียญคิดจากแต้มรวมทุกครั้ง (แต้มรวม − ราคาของบนลาน) ช่องเหรียญที่ใช้กับดาวในชีตไว้ให้ครูดูเท่านั้น
  * ลบทั้งแถว = ศูนย์ฝึกของเด็กคนนั้นกลับเป็นลานว่าง แต้มไม่หาย */
-var GC = { sid: 1, room: 2, layout: 3, spent: 4, stars: 5, likes: 6, given: 7, lv: 8, pet: 9, pname: 10, pdata: 11, pspent: 12, at: 13, got: 14, sign: 15 };
+var GC = { sid: 1, room: 2, layout: 3, spent: 4, stars: 5, likes: 6, given: 7, lv: 8, pet: 9, pname: 10, pdata: 11, pspent: 12, at: 13, got: 14, sign: 15, kid: 16, kspent: 17, mini: 18, bat: 19 };
 function gameSheet_(create) {
   var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(TAB.game);
   if (!sh && create) { sh = ss.insertSheet(TAB.game); setupGame_(sh); }
@@ -3418,7 +4467,10 @@ function gameCols_(sh) {
     header_(sh, H.game.length);
     sh.getRange(1, GC.got).setNote(GAME_NOTE_GOT);
     sh.getRange(1, GC.sign).setNote(GAME_NOTE_SIGN);
-    sh.setColumnWidth(GC.got, 220); sh.setColumnWidth(GC.sign, 240);
+    sh.getRange(1, GC.kid).setNote(GAME_NOTE_KID);
+    sh.getRange(1, GC.mini).setNote(GAME_NOTE_MINI);
+    sh.getRange(1, GC.bat).setNote(GAME_NOTE_BAT);
+    sh.setColumnWidth(GC.got, 220); sh.setColumnWidth(GC.sign, 240); sh.setColumnWidth(GC.kid, 260); sh.setColumnWidth(GC.kspent, 90); sh.setColumnWidth(GC.mini, 160); sh.setColumnWidth(GC.bat, 200);
   } catch (e) {}
 }
 function setupGame_(sh) {
@@ -3430,7 +4482,10 @@ function setupGame_(sh) {
   sh.getRange(1, GC.pname).setNote('ชื่อน้องที่เด็กตั้ง (เพื่อนเห็นตอนมาเยี่ยมชม)\nถ้าชื่อไม่เหมาะสม ลบช่องนี้ให้ว่าง น้องจะกลับไปใช้ชื่อตามชนิด แล้วเด็กตั้งใหม่ได้');
   sh.getRange(1, GC.got).setNote(GAME_NOTE_GOT);
   sh.getRange(1, GC.sign).setNote(GAME_NOTE_SIGN);
-  [110, 60, 320, 90, 80, 80, 200, 60, 130, 110, 260, 90, 150, 220, 240].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.getRange(1, GC.kid).setNote(GAME_NOTE_KID);
+  sh.getRange(1, GC.mini).setNote(GAME_NOTE_MINI);
+  sh.getRange(1, GC.bat).setNote(GAME_NOTE_BAT);
+  [110, 60, 320, 90, 80, 80, 200, 60, 130, 110, 260, 90, 150, 220, 240, 260, 90, 160, 200].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   try { if (sh.getMaxColumns() > H.game.length) sh.deleteColumns(H.game.length + 1, sh.getMaxColumns() - H.game.length); } catch (e) {}
 }
 /* แถวของนักเรียน 1 คน (หาด้วยเลขประจำตัวในคอลัมน์แรก ไม่ต้องอ่านทั้งแท็บ) */
@@ -3442,9 +4497,14 @@ function gameRowOf_(sh, sid) {
   return {
     row: row, layout: String(v[GC.layout - 1] || ''), likes: Number(v[GC.likes - 1]) || 0, given: String(v[GC.given - 1] || ''), lv: Number(v[GC.lv - 1]) || 0,
     pet: FQ.petParse(v[GC.pet - 1], v[GC.pname - 1], String(v[GC.pdata - 1] || '')), petSpent: Number(v[GC.pspent - 1]) || 0,
-    got: String(v[GC.got - 1] || ''), sign: String(v[GC.sign - 1] || '')
+    got: String(v[GC.got - 1] || ''), sign: String(v[GC.sign - 1] || ''),
+    room: String(v[GC.room - 1] || ''), kid: FQ.kidParse(String(v[GC.kid - 1] || '')), kidSpent: Number(v[GC.kspent - 1]) || 0,
+    mini: FQ.miniParse(String(v[GC.mini - 1] || '')), bat: FQ.batParse(String(v[GC.bat - 1] || ''))
   };
 }
+/* เหรียญที่ใช้ไปนอกศูนย์ฝึก = น้องคู่หู + ตัวละคร − เหรียญที่ได้จากมินิเกม (กระเป๋าเดียวกัน) */
+function miniCoins_(r) { return r ? (r.mini ? r.mini.t || 0 : 0) + (r.bat ? r.bat.c || 0 : 0) : 0; }
+function otherSpent_(r) { return r ? (r.petSpent || 0) + (r.kidSpent || 0) - miniCoins_(r) : 0; }
 /* เขียนทั้งแถว x = ช่องที่เปลี่ยน (ที่ไม่ส่งมาใช้ค่าเดิมในแถว r)
  * เลเวล = เลเวลของเด็กตอนทำอะไรในเกมครั้งล่าสุด (ใช้เลือกฉากและร่างน้องตอนเพื่อนมาเยี่ยมชม) */
 function gameWrite_(sh, r, sid, room, x) {
@@ -3453,6 +4513,12 @@ function gameWrite_(sh, r, sid, room, x) {
   var vals = ["'" + sid, room, FQ.centerData(C), FQ.centerSpent(C), FQ.centerSteps(C), x.likes !== undefined ? x.likes : r.likes || 0, x.given !== undefined ? x.given : r.given || '',
     x.lv || r.lv || '', sp ? sp.label : '', pet ? pet.name : '', pet ? FQ.petData(pet) : '', x.petSpent !== undefined ? x.petSpent : r.petSpent || 0, "'" + nowText_(),
     x.got !== undefined ? x.got : r.got || '', x.sign !== undefined ? x.sign : r.sign || ''];
+  var kid = x.kid !== undefined ? x.kid : r.kid || null;
+  vals.push(kid && kid.made ? FQ.kidData(kid) : '', x.kidSpent !== undefined ? x.kidSpent : r.kidSpent || 0);
+  var mini = x.mini !== undefined ? x.mini : r.mini || null;
+  vals.push(mini && (mini.t || mini.n) ? JSON.stringify(mini) : '');
+  var bat = x.bat !== undefined ? x.bat : r.bat || null;
+  vals.push(bat && (bat.w || bat.l || bat.dr || bat.c) ? JSON.stringify(bat) : '');
   if (r.row) sh.getRange(r.row, 1, 1, vals.length).setValues([vals]);
   else sh.appendRow(vals);
   gameHeader_(sh);
@@ -3461,7 +4527,7 @@ function gameWrite_(sh, r, sid, room, x) {
 /* 6B-23: แท็บที่สร้างตอนเป็นลานแบบเดิม เปลี่ยนหัวคอลัมน์และคำอธิบายให้ตรงกับศูนย์ฝึกแบบใหม่ (ทำครั้งเดียว) */
 function gameHeader_(sh) {
   var cache = null;
-  try { cache = CacheService.getScriptCache(); if (cache.get('game_hdr_v4')) return; } catch (e) {}
+  try { cache = CacheService.getScriptCache(); if (cache.get('game_hdr_v7')) return; } catch (e) {}
   try {
     var hd = sh.getRange(1, 1, 1, H.game.length).getValues()[0];
     if (String(hd[GC.layout - 1]) !== H.game[GC.layout - 1] || String(hd[GC.stars - 1]) !== H.game[GC.stars - 1]) {
@@ -3470,16 +4536,39 @@ function gameHeader_(sh) {
     }
     if (String(hd[GC.got - 1]) !== H.game[GC.got - 1]) sh.getRange(1, GC.got).setValue(H.game[GC.got - 1]).setNote(GAME_NOTE_GOT);
     if (String(hd[GC.sign - 1]) !== H.game[GC.sign - 1]) sh.getRange(1, GC.sign).setValue(H.game[GC.sign - 1]).setNote(GAME_NOTE_SIGN);
-    if (cache) cache.put('game_hdr_v4', '1', 21600);
+    if (String(hd[GC.kid - 1]) !== H.game[GC.kid - 1]) sh.getRange(1, GC.kid).setValue(H.game[GC.kid - 1]).setNote(GAME_NOTE_KID);
+    sh.getRange(1, GC.mini).setValue(H.game[GC.mini - 1]).setNote(GAME_NOTE_MINI);
+    if (String(hd[GC.bat - 1]) !== H.game[GC.bat - 1]) sh.getRange(1, GC.bat).setValue(H.game[GC.bat - 1]).setNote(GAME_NOTE_BAT);
+    if (cache) cache.put('game_hdr_v7', '1', 21600);
   } catch (e) {}
 }
 var GAME_NOTE_DATA = 'ระบบเขียนเองเมื่อเด็กกดอัปเกรดศูนย์ฝึก ไม่ต้องแก้\nlv = ระดับศูนย์ฝึก (ทุก 25 ระดับได้ถ้วย 1 ใบ)\nลบทั้งแถว = ศูนย์ฝึกของเด็กคนนั้นกลับเป็นลานโล่ง แต้มไม่หาย';
 var GAME_NOTE_GOT = 'ระบบเขียนเองเมื่อเพื่อนกดถูกใจ ไม่ต้องแก้\nใช้แจ้งเจ้าของศูนย์ฝึกว่าใครกดถูกใจ (เก็บ 20 ครั้งล่าสุด แจ้งเฉพาะ 14 วันล่าสุด)';
 var GAME_NOTE_SIGN = 'ป้ายต้อนรับที่เด็กเลือก (เพื่อนเห็นตอนมาเยี่ยมชม)\nเลือกได้จากข้อความสำเร็จรูปเท่านั้น · ลบช่องนี้ให้ว่าง = ป้ายปกติ';
+var GAME_NOTE_MINI = 'เหรียญจากมินิเกมในห้องพักผ่อน ทุกเกมรวมกัน (ระบบเขียนเอง)\nd = วันที่ · c = เหรียญวันนี้ (ไม่เกิน 100) · n = รอบวันนี้ · t = เหรียญรวมทั้งหมด';
+var GAME_NOTE_BAT = 'ผลประลองน้องในห้องพักผ่อน (ระบบเขียนเอง)\nw = ชนะ · l = แพ้ · dr = เสมอ · c = เหรียญที่ได้รวม · tr = ถ้วยสัปดาห์นี้ (wk = วันจันทร์ของสัปดาห์) · n = ครั้งที่นับวันนี้ (ไม่เกิน 5)\nnk/r = ชื่อเล่นและห้องที่โชว์ในลีกน้อง';
+var GAME_NOTE_KID = 'ตัวละครของเด็ก (หน้าตา ของที่ซื้อ ของที่ใส่) ระบบเขียนเอง ไม่ต้องแก้\nเหรียญที่ใช้ซื้อของตัวละครอยู่ในคอลัมน์ถัดไป';
 var GAME_NOTE_STEPS = 'ระดับศูนย์ฝึก (0 = ลานโล่ง · 25 = เต็ม ได้ถ้วย · 26 ขึ้นไป = ของประดับรอบพิเศษ) ใช้จัดอันดับ';
 function myGame_(sid, xp) {
-  var r = gameRowOf_(gameSheet_(false), sid);
-  return withSchool_(FQ.centerView(FQ.centerParse(r ? r.layout : ''), xp, r ? r.likes : 0, { petSpent: r ? r.petSpent : 0, pet: r ? r.pet : null, today: todayKey_(), got: r ? r.got : '', sign: r ? r.sign : '', now: Date.now() }));
+  var sh = gameSheet_(false), r = gameRowOf_(sh, sid);
+  /* 6B-42 น้องตัวเดิมย้ายมาระบบเลเวลน้อง + จดเลเวลน้องล่าสุด (ใช้ตอนเพื่อนมาเยี่ยม) เขียนเฉพาะตอนเปลี่ยน */
+  if (r && r.pet && !r.pet.egg) {
+    var lv = xp && xp.level ? xp.level.lv : 1, L = FQ.petLevel(r.pet, xp ? xp.total : 0, lv);
+    if (r.pet.x0 === null || L.lv !== r.pet.plv) {
+      try {
+        withLock_(function () {
+          var r2 = gameRowOf_(sh, sid);
+          if (!r2 || !r2.pet || r2.pet.egg) return { ok: true };
+          FQ.petMigrate(r2.pet, xp ? xp.total : 0, lv);
+          r2.pet.plv = FQ.petLevel(r2.pet, xp ? xp.total : 0, lv).lv;
+          gameWrite_(sh, r2, sid, r2.room, { pet: r2.pet });
+          r = r2;
+          return { ok: true };
+        });
+      } catch (e) {}
+    }
+  }
+  return withKid_(withSchool_(FQ.centerView(FQ.centerParse(r ? r.layout : ''), xp, r ? r.likes : 0, { petSpent: otherSpent_(r), pet: r ? r.pet : null, today: todayKey_(), got: r ? r.got : '', sign: r ? r.sign : '', now: Date.now() })), r, xp);
 }
 /* 6B-24 เป้าหมายรวมทั้งโรงเรียน (แคช 5 นาที) ส่งแค่ยอดรวม ไม่มีชื่อใคร */
 function schoolGoal_() {
@@ -3494,6 +4583,11 @@ function schoolGoal_() {
   delete g.save;
   try { if (cache) cache.put('school_goal', JSON.stringify({ today: today, g: g }), 300); } catch (e) {}
   return g;
+}
+/* 6B-52 หน้าแรกแบบใหม่: ส่งรหัสตัวละครของเด็กไปด้วย (ยังไม่เคยแต่ง = ชุดเริ่มต้น) */
+function withKid_(view, r, xp) {
+  try { if (view) view.kid = FQ.kidCode(r && r.kid ? r.kid : null, xp && xp.level ? xp.level.lv : 1); } catch (e) {}
+  return view;
 }
 function withSchool_(view) {
   try { if (view) view.school = schoolGoal_(); } catch (e) {}
@@ -3551,13 +4645,13 @@ function apiGame_(req) {
     var res = withLock_(function () {
       var sh = gameSheet_(true);
       r = gameRowOf_(sh, sid);
-      plan = FQ.planCenter({ data: r ? r.layout : '', xp: xp, op: req.op, petSpent: r ? r.petSpent : 0, today: todayKey_() });
+      plan = FQ.planCenter({ data: r ? r.layout : '', xp: xp, op: req.op, petSpent: otherSpent_(r), today: todayKey_() });
       if (!plan.ok) return plan;
       gameWrite_(sh, r, sid, a.klass.id, { C: plan.center, lv: xp.level ? xp.level.lv : 0 });
       return { ok: true };
     });
     if (!res.ok) return res;
-    return { ok: true, game: withSchool_(FQ.centerView(plan.center, xp, r ? r.likes : 0, { petSpent: r ? r.petSpent : 0, pet: r ? r.pet : null, today: todayKey_(), got: r ? r.got : '', sign: r ? r.sign : '', now: Date.now() })), result: plan.result };
+    return { ok: true, game: withKid_(withSchool_(FQ.centerView(plan.center, xp, r ? r.likes : 0, { petSpent: otherSpent_(r), pet: r ? r.pet : null, today: todayKey_(), got: r ? r.got : '', sign: r ? r.sign : '', now: Date.now() })), r, xp), result: plan.result };
   });
 }
 
@@ -3572,15 +4666,302 @@ function apiPet_(req) {
       var sh = gameSheet_(true);
       r = gameRowOf_(sh, sid);
       C = FQ.centerParse(r ? r.layout : '');
-      plan = FQ.planPet({ pet: r ? r.pet : null, xp: xp, spent: FQ.centerSpent(C), petSpent: r ? r.petSpent : 0, op: req.op, item: req.item, slot: req.slot, name: req.name, today: today });
+      plan = FQ.planPet({ pet: r ? r.pet : null, xp: xp, spent: FQ.centerSpent(C), petSpent: otherSpent_(r), op: req.op, item: req.item, slot: req.slot, name: req.name, today: today });
       if (!plan.ok) return plan;
       ps = (r ? r.petSpent : 0) + plan.paid;
-      gameWrite_(sh, r, sid, a.klass.id, { pet: plan.pet, petSpent: ps, lv: xp.level ? xp.level.lv : 0 });
+      if (!plan.same) gameWrite_(sh, r, sid, a.klass.id, { pet: plan.pet, petSpent: ps, lv: xp.level ? xp.level.lv : 0 });
       return { ok: true };
     });
     if (!res.ok) return res;
-    return { ok: true, game: withSchool_(FQ.centerView(C, xp, r ? r.likes : 0, { petSpent: ps, pet: plan.pet, today: today, got: r ? r.got : '', sign: r ? r.sign : '', now: Date.now() })), result: plan.result };
+    return { ok: true, game: withKid_(withSchool_(FQ.centerView(C, xp, r ? r.likes : 0, { petSpent: ps + (r ? r.kidSpent : 0) - miniCoins_(r), pet: plan.pet, today: today, got: r ? r.got : '', sign: r ? r.sign : '', now: Date.now() })), r, xp), result: plan.result };
   });
+}
+
+/* 6B-42 ตัวละครนักเรียน: ดู (ไม่มี op) · ซื้อ (op buy item) · บันทึกการแต่งตัว (op save look wear) · cat = ส่งรายการของด้วย */
+function apiKid_(req) {
+  return safe_(function () {
+    var c = loadApi_();
+    var a = auth_(c, req);
+    if (!a.ok) return a;
+    var xp = xpNow_(c, a, loadMine_(c, a)), sid = a.student.sid, op = String((req && req.op) || ''), plan = null, r, C, ks;
+    if (!op) {
+      r = gameRowOf_(gameSheet_(false), sid); C = FQ.centerParse(r ? r.layout : '');
+      ks = r ? r.kidSpent : 0;
+    } else {
+      var res = withLock_(function () {
+        var sh = gameSheet_(true);
+        r = gameRowOf_(sh, sid);
+        C = FQ.centerParse(r ? r.layout : '');
+        plan = FQ.planKid({ kid: r ? r.kid : null, xp: xp, spent: FQ.centerSpent(C), petSpent: r ? r.petSpent - miniCoins_(r) : 0, kidSpent: r ? r.kidSpent : 0, op: op, item: req.item, look: req.look, wear: req.wear });
+        if (!plan.ok) return plan;
+        ks = (r ? r.kidSpent : 0) + plan.paid;
+        gameWrite_(sh, r, sid, a.klass.id, { kid: plan.kid, kidSpent: ks, lv: xp.level ? xp.level.lv : 0 });
+        return { ok: true };
+      });
+      if (!res.ok) return res;
+      /* ห้องพักผ่อนเห็นชุดใหม่ทันที */
+      try { var cache = lzCache_(), u = lzGet_(cache, LZ.user + sid, null); if (u) { u.x = FQ.kidCode(plan.kid, xp.level ? xp.level.lv : 1); lzPut_(cache, LZ.user + sid, u, 600); } } catch (e) {}
+    }
+    var kid = plan ? plan.kid : r ? r.kid : null, total = FQ.wallet(xp);
+    var out = { ok: true, kid: FQ.kidView(kid, xp.level ? xp.level.lv : 1), coins: Math.max(0, total - FQ.centerSpent(C) - (r ? r.petSpent - miniCoins_(r) : 0) - ks), result: plan ? plan.result : null };
+    if (req && req.cat) out.cat = FQ.kidCatalog();
+    return out;
+  });
+}
+
+/* 6B-44 มินิเกมตอบคำถามสุขภาพ: op start = สุ่ม 5 ข้อ · op ans (i, pick) = ตรวจทีละข้อ ครบ 5 ข้อได้เหรียญ (วันละไม่เกิน 30)
+ * คำตอบที่ถูกเก็บในแคชฝั่งหลังบ้าน ไม่ส่งไปให้เครื่องเด็กก่อนตอบ */
+function apiQuiz_(req) {
+  return safe_(function () {
+    var cache = lzCache_(), s = lzSettings_(cache);
+    if (!s.loungeOn) return FQ.fail('ตอนนี้ครูปิดห้องพักผ่อนไว้', 'OFF');
+    var token = String((req && req.token) || ''), sid = normSid_(token.split('.')[0]);
+    if (!sid) return FQ.fail('กรุณาเข้าสู่ระบบใหม่', 'AUTH');
+    var a = authToken_(token);
+    if (!a.ok) return a;
+    var key = 'lzq_' + sid, op = String(req.op || ''), today = todayKey_(), now = Date.now();
+    if (op === 'start') {
+      var ids = FQ.quizPick(FQ.QUIZ_RULE.n), r0 = gameRowOf_(gameSheet_(false), sid);
+      var os = ids.map(function (id) { return FQ.quizOrder(FQ.QUIZ[id].c.length); });
+      lzPut_(cache, key, { ids: ids, os: os, got: [], at: now }, 1800);
+      return { ok: true, qs: ids.map(function (id, k) { return FQ.quizShow(id, os[k]); }), n: ids.length, per: FQ.QUIZ_RULE.per, cap: FQ.QUIZ_RULE.cap, left: FQ.miniLeft(r0 ? r0.mini : null, today) };
+    }
+    if (op !== 'ans') return FQ.fail('ไม่รู้จักคำสั่งนี้', 'BAD');
+    var R = lzGet_(cache, key, null), i = Math.round(Number(req.i)), pick = Math.round(Number(req.pick));
+    if (!R || now - R.at > FQ.QUIZ_RULE.roundMs) return FQ.fail('รอบนี้หมดเวลาแล้ว เริ่มรอบใหม่นะ', 'OVER');
+    if (!(i >= 0 && i < R.ids.length) || R.got.length !== i) return FQ.fail('ตอบข้อนี้ไปแล้ว', 'DONE');
+    var q = FQ.QUIZ[R.ids[i]], ord = R.os && R.os[i], shown = ord ? ord.indexOf(q.a) : q.a, right = pick === shown;
+    R.got.push(right ? 1 : 0);
+    var out = { ok: true, right: right, a: shown, tip: q.t, i: i };
+    if (R.got.length < R.ids.length) { lzPut_(cache, key, R, 1800); return out; }
+    try { cache.remove(key); } catch (e) {}
+    var score = R.got.reduce(function (x, y) { return x + y; }, 0), award = null;
+    withLock_(function () {
+      var sh = gameSheet_(true), r = gameRowOf_(sh, sid);
+      award = FQ.miniAward(r ? r.mini : null, today, score);
+      gameWrite_(sh, r, sid, a.student.classId, { mini: award.mini });
+      return { ok: true };
+    });
+    out.done = true; out.score = score; out.n = R.ids.length; out.coins = award ? award.add : 0; out.left = award ? award.left : 0; out.cap = FQ.MINI.cap;
+    return out;
+  });
+}
+
+/* ===== 6B-48 ประลองน้อง (สู้สดในห้องพักผ่อน) =====
+ * สถานะการประลองอยู่ในแคช lzb_<id> · ตัวชี้ของแต่ละคน lzbp_<เลขประจำตัว> · ผลเขียนลงแท็บศูนย์ฝึก คอลัมน์ ประลองน้อง ตอนจบ */
+function batGet_(cache, id) { return id ? lzGet_(cache, 'lzb_' + id, null) : null; }
+function batPut_(cache, B) { lzPut_(cache, 'lzb_' + B.id, B, 1200); }
+function batBusy_(cache, sid, now) { return FQ.batLive(batGet_(cache, lzGet_(cache, 'lzbp_' + sid, '')), now); }
+/* หน้าห้องพักผ่อนถามทุกไม่กี่วินาที: มีคำท้าค้างอยู่ / กำลังประลองอยู่ไหม */
+function batPeek_(cache, me, now) {
+  var B = batGet_(cache, lzGet_(cache, 'lzbp_' + me.sid, ''));
+  if (!B || !FQ.batLive(B, now)) return null;
+  var side = B.a.sid === me.sid ? 'a' : 'b', o = B[side === 'a' ? 'b' : 'a'];
+  if (me.teacher && B.cpu) return null;
+  return { id: B.id, st: B.st, side: side, n: o.n, r: o.r, left: B.st === 'inv' ? Math.max(0, B.exp - now) : 0, pet: side === 'b' && B.a.f ? B.a.f.pet : null };
+}
+/* พลังน้องของเด็กคนนี้ตอนนี้: Lv.น้อง + ความหายาก + นาทีที่ขยับวันนี้ */
+function batFighter_(token) {
+  var c = loadApi_(), a = auth_(c, { token: token });
+  if (!a.ok) return a;
+  var mine = loadMine_(c, a), xp = xpNow_(c, a, mine), sid = a.student.sid, today = todayKey_();
+  var r = gameRowOf_(gameSheet_(false), sid);
+  if (!r || !r.pet || r.pet.egg) return FQ.fail('ต้องมีน้องคู่หูก่อนนะ ไปฟักไข่ที่หน้าน้องได้เลย', 'NOPET');
+  var lv = xp.level ? xp.level.lv : 1, pv = FQ.petView(r.pet, lv, today, false, xp.total);
+  var min = (mine.logs || []).filter(function (l) { return l.date === today && !l.excluded; }).reduce(function (n, l) { return n + (Number(l.minutes) || 0); }, 0);
+  return { ok: true, sid: sid, bat: r.bat, f: { pet: { sp: pv.sp, name: pv.name, label: pv.label, tier: pv.tier, stage: pv.stage, plv: pv.plv, wear: pv.wear || {} }, s: FQ.batStats(pv.plv, pv.tier, min) } };
+}
+/* จบแล้ว: ให้เหรียญ + ถ้วยทั้งสองฝั่ง (ครั้งเดียว) */
+function batPay_(cache, B) {
+  var today = todayKey_(), pay = {};
+  ['a', 'b'].forEach(function (side) {
+    var X = B[side], res = !B.res || !B.res.win ? '' : B.res.win === 'draw' ? 'draw' : B.res.win === side ? 'win' : 'lose';
+    if (!res || !X.sid || X.sid === 'T') return;
+    try {
+      withLock_(function () {
+        var sh = gameSheet_(true), r = gameRowOf_(sh, X.sid);
+        if (!r) return { ok: false };
+        var who = { n: X.n, r: X.r, sp: X.f && X.f.pet ? X.f.pet.sp : '' }, aw = B.vt ? FQ.batAwardT(r.bat, today, res, who) : FQ.batAward(r.bat, today, res, who);
+        gameWrite_(sh, r, X.sid, r.room, { bat: aw.rec });
+        pay[side] = { res: res, coins: aw.coins, tr: aw.tr, counted: aw.counted, left: aw.left, week: aw.week };
+        if (B.vt) { pay[side].vt = 1; pay[side].bt = aw.bt; pay[side].bts = aw.bts; }
+        return { ok: true };
+      });
+    } catch (e) {}
+  });
+  try { CacheService.getScriptCache().remove('bat_board'); } catch (e) {}
+  lzLock_(function () { var x = batGet_(cache, B.id); if (x) { x.pay = pay; batPut_(cache, x); } return { ok: true }; });
+  B.pay = pay;
+}
+function apiBattle_(req) {
+  return safe_(function () {
+    var cache = lzCache_(), s = lzSettings_(cache), op = String(req.action || '');
+    if (!s.loungeOn) return FQ.fail('ตอนนี้ครูปิดห้องพักผ่อนไว้', 'OFF');
+    var au = lzAuth_(req, cache);
+    if (!au.ok) return au;
+    var me = au.me, now = Date.now();
+    if (op === 'bleague') return batLeague_(me);
+    if (s.batOn === false) return FQ.fail('ตอนนี้ครูปิดการประลองน้องไว้', 'BOFF');
+    if (me.teacher && op === 'bchal') return FQ.fail('ครูท้าไม่ได้ รอนักเรียนมาท้าน้องของครูนะ', 'TEACHER');
+    if (op === 'bchal') return String(req.to || '') === 'T' ? batChallengeT_(cache, me, req, now) : batChallenge_(cache, me, req, now);
+    var id = String(req.id || '') || lzGet_(cache, 'lzbp_' + me.sid, ''), F = null;
+    if (op === 'bans' && req.ok) { F = me.teacher ? { ok: true, f: FQ.batTeachFighter(lzTeacher_().pet) } : batFighter_(req.token); if (!F.ok) return F; }
+    var out = lzLock_(function () {
+      var B = batGet_(cache, id);
+      if (!B || (B.a.sid !== me.sid && B.b.sid !== me.sid)) return FQ.fail('ไม่พบการประลองนี้', 'GONE');
+      var side = B.a.sid === me.sid ? 'a' : 'b', t = Date.now(), changed = FQ.batTick(B, t);
+      if (op === 'bans') {
+        if (side !== 'b') return FQ.fail('ไม่พบคำท้านี้', 'GONE');
+        if (B.st !== 'inv') { if (changed) batPut_(cache, B); return FQ.fail('คำท้าหมดเวลาแล้ว', 'GONE'); }
+        if (req.ok) FQ.batStart(B, F.f, t); else FQ.batQuit(B, 'b', t);
+        FQ.batTick(B, t);
+        changed = true;
+      } else if (op === 'bmove') {
+        if (B.cpu === side) { if (changed) batPut_(cache, B); return FQ.fail('คอมพิวเตอร์เล่นแทนครูอยู่แล้ว', 'CPU'); }
+        var mv = FQ.batMove(B, side, String(req.m || ''));
+        if (!mv.ok) { if (changed) batPut_(cache, B); return mv; }
+        FQ.batTick(B, t);
+        changed = true;
+      } else if (op === 'bquit') {
+        FQ.batQuit(B, side, t); FQ.batTick(B, t); changed = true;
+      }
+      var pay = B.st === 'end' && !B.paid && B.res && B.res.win;
+      if (pay) B.paid = true;
+      if (changed || pay) batPut_(cache, B);
+      return { ok: true, B: B, side: side, pay: pay };
+    });
+    if (!out.ok) return out;
+    if (out.B.vt && (out.B.cpu || out.B.st === 'end') && lzGet_(cache, 'lzbp_T', '') === out.B.id) lzPut_(cache, 'lzbp_T', '', 5); /* คอมเล่นแทนแล้ว ครูว่าง */
+    if (out.pay) batPay_(cache, out.B);
+    return { ok: true, battle: FQ.batView(out.B, out.side, Date.now()) };
+  });
+}
+function batChallenge_(cache, me, req, now) {
+  var k = String(req.to || ''), e = lzGet_(cache, LZ.idx, {})[k], sid2 = (e && e[8]) || lzGet_(cache, 'lzk_' + k, '');
+  if (!sid2 || sid2 === me.sid || k === 'T') return FQ.fail('ท้าเพื่อนคนนี้ไม่ได้', 'BAD');
+  if (!e || now - e[0] > FQ.LOUNGE.onlineMs || !e[7]) return FQ.fail('เพื่อนไม่ได้อยู่ในห้องพักผ่อนแล้ว', 'AWAY');
+  if (!e[6]) return FQ.fail('เพื่อนยังไม่มีน้องคู่หู', 'NOPET2');
+  if (batBusy_(cache, me.sid, now)) return FQ.fail('ตอนนี้กำลังประลองอยู่แล้ว', 'BUSY_B');
+  var F = batFighter_(req.token);
+  if (!F.ok) return F;
+  return lzLock_(function () {
+    var t = Date.now();
+    if (batBusy_(cache, me.sid, t)) return FQ.fail('ตอนนี้กำลังประลองอยู่แล้ว', 'BUSY_B');
+    if (batBusy_(cache, sid2, t)) return FQ.fail('เพื่อนกำลังประลองกับคนอื่นอยู่ รอแป๊บนะ', 'BUSY_B2');
+    var id = 'b' + t.toString(36) + Math.floor(Math.random() * 1296).toString(36);
+    var B = FQ.batNew(id, { sid: me.sid, k: me.k, n: me.n, r: me.r, x: me.x, f: F.f }, { sid: sid2, k: k, n: e[1], r: e[2], x: e[5] || '' }, t, Math.floor(Math.random() * FQ.BAT.scenes));
+    batPut_(cache, B);
+    lzPut_(cache, 'lzbp_' + me.sid, id, 1200);
+    lzPut_(cache, 'lzbp_' + sid2, id, 1200);
+    return { ok: true, battle: FQ.batView(B, 'a', t) };
+  });
+}
+/* 6B-51 ท้าน้องของครู: ครูอยู่ในห้อง (และว่าง) = ส่งคำท้าให้ครู · ไม่อยู่ = เริ่มเลย คอมพิวเตอร์เล่นแทนครู */
+function batChallengeT_(cache, me, req, now) {
+  if (batBusy_(cache, me.sid, now)) return FQ.fail('ตอนนี้กำลังประลองอยู่แล้ว', 'BUSY_B');
+  var F = batFighter_(req.token);
+  if (!F.ok) return F;
+  if (FQ.batTeachDone(F.bat, todayKey_())) return FQ.fail('วันนี้ท้าน้องของครูไปแล้ว พรุ่งนี้มาท้าใหม่นะ', 'TDONE');
+  var T = lzTeacher_(), TF = FQ.batTeachFighter(T.pet), e = lzGet_(cache, LZ.idx, {}).T;
+  var here = !!e && now - e[0] <= FQ.LOUNGE.onlineMs && !!e[7];
+  return lzLock_(function () {
+    var t = Date.now();
+    if (batBusy_(cache, me.sid, t)) return FQ.fail('ตอนนี้กำลังประลองอยู่แล้ว', 'BUSY_B');
+    var live = here && !batBusy_(cache, 'T', t), id = 'b' + t.toString(36) + Math.floor(Math.random() * 1296).toString(36);
+    var B = FQ.batNew(id, { sid: me.sid, k: me.k, n: me.n, r: me.r, x: me.x, f: F.f }, { sid: 'T', k: 'T', n: T.n, r: 'ครู', x: FQ.kidCode(T.kid, T.lv), f: TF }, t, Math.floor(Math.random() * FQ.BAT.scenes));
+    B.vt = 1; B.cpu = '';
+    if (live) lzPut_(cache, 'lzbp_T', id, 1200);
+    else { B.cpu = 'b'; FQ.batStart(B, TF, t); FQ.batTick(B, t); }
+    batPut_(cache, B);
+    lzPut_(cache, 'lzbp_' + me.sid, id, 1200);
+    return { ok: true, battle: FQ.batView(B, 'a', t) };
+  });
+}
+/* น้องของครูที่นักเรียนเห็นในห้องพักผ่อน (แคช 10 นาที ล้างเมื่อครูบันทึก) */
+function lzTPet_(cache) {
+  var p = lzGet_(cache, 'lz_tpet', null);
+  if (p) return p;
+  p = FQ.batTeachFighter(lzTeacher_().pet).pet;
+  lzPut_(cache, 'lz_tpet', p, 600);
+  return p;
+}
+/* ลีกน้องสัปดาห์นี้ (ชื่อเล่น + ห้อง) แคช 1 นาที */
+function batLeague_(me) {
+  var cache = null, rows = null;
+  try { cache = CacheService.getScriptCache(); rows = JSON.parse(cache.get('bat_board') || 'null'); } catch (e) {}
+  if (!rows) {
+    rows = [];
+    var sh = gameSheet_(false);
+    if (sh && sh.getLastRow() >= 2) {
+      sh.getRange(2, 1, sh.getLastRow() - 1, H.game.length).getValues().forEach(function (v) {
+        var raw = String(v[GC.bat - 1] || '');
+        if (raw) rows.push({ sid: normSid_(v[GC.sid - 1]), bat: raw });
+      });
+    }
+    try { if (cache) cache.put('bat_board', JSON.stringify(rows), 60); } catch (e) {}
+  }
+  var today = todayKey_(), b = FQ.batBoard(rows, today, me.sid);
+  /* 6B-53 สนามประลอง: ผลของฉันวันนี้ (ได้รางวัลอีกกี่ครั้ง · ท้าครูแล้วหรือยัง · ชนะ/แพ้รวม) */
+  var mr = rows.filter(function (x) { return x.sid === me.sid; })[0], P = FQ.batParse(mr ? mr.bat : '');
+  b.mine = { left: P.d === today ? Math.max(0, FQ.BAT.perDay - P.n) : FQ.BAT.perDay, tdone: P.td === today, bt: P.bt, w: P.w, l: P.l, dr: P.dr };
+  b.ok = true;
+  return b;
+}
+
+/* 6B-45 มินิเกมชุด 1: op info (เหรียญที่ได้อีกวันนี้) · start {g} · end {g, picks} */
+function apiMiniGame_(req) {
+  return safe_(function () {
+    var cache = lzCache_(), s = lzSettings_(cache);
+    if (!s.loungeOn) return FQ.fail('ตอนนี้ครูปิดห้องพักผ่อนไว้', 'OFF');
+    var token = String((req && req.token) || ''), sid = normSid_(token.split('.')[0]);
+    if (!sid) return FQ.fail('กรุณาเข้าสู่ระบบใหม่', 'AUTH');
+    var a = authToken_(token);
+    if (!a.ok) return a;
+    var key = 'lzg_' + sid, op = String(req.op || ''), g = String(req.g || ''), today = todayKey_(), now = Date.now();
+    if (op === 'info') {
+      var ri = gameRowOf_(gameSheet_(false), sid);
+      return { ok: true, left: FQ.miniLeft(ri ? ri.mini : null, today), cap: FQ.MINI.cap, round: FQ.MINI.round };
+    }
+    if (!FQ.GAMES[g]) return FQ.fail('ไม่รู้จักเกมนี้', 'BAD');
+    if (op === 'start') {
+      var ids = FQ.miniGamePick(g), k = Math.floor(Math.random() * 10), r0 = gameRowOf_(gameSheet_(false), sid);
+      lzPut_(cache, key, { g: g, ids: ids, at: now }, 1800);
+      var v = FQ.miniGameView(g, ids, k);
+      v.ok = true; v.left = FQ.miniLeft(r0 ? r0.mini : null, today); v.cap = FQ.MINI.cap;
+      return v;
+    }
+    if (op !== 'end') return FQ.fail('ไม่รู้จักคำสั่งนี้', 'BAD');
+    var R = lzGet_(cache, key, null), G = FQ.GAMES[g];
+    if (!R || R.g !== g || now - R.at > FQ.QUIZ_RULE.roundMs) return FQ.fail('รอบนี้หมดเวลาแล้ว เริ่มรอบใหม่นะ', 'OVER');
+    try { cache.remove(key); } catch (e) {}
+    if (G.sec && now - R.at > G.sec * 1000 + G.graceMs) return FQ.fail('ส่งคำตอบช้าเกินเวลา ลองใหม่นะ', 'LATE');
+    var sc = G.act ? FQ.miniActScore(g, req.score, now - R.at) : FQ.miniGameScore(g, R.ids, req.picks), award = null;
+    withLock_(function () {
+      var sh = gameSheet_(true), r = gameRowOf_(sh, sid);
+      award = FQ.miniAdd(r ? r.mini : null, today, sc.coins);
+      gameWrite_(sh, r, sid, a.student.classId, { mini: award.mini });
+      return { ok: true };
+    });
+    return { ok: true, done: true, g: g, score: sc.score, n: sc.n, miss: sc.miss || 0, wrong: sc.wrong || [], tier: G.act ? sc.coins : null, coins: award ? award.add : 0, left: award ? award.left : 0, cap: FQ.MINI.cap };
+  });
+}
+
+/* 6B-44 ตัวละครนักเรียน (สร้างแล้วเท่านั้น) สำหรับอันดับ จอใหญ่ หน้าเยี่ยม: sid → รหัสตัวละคร · แคช 2 นาที */
+function kidMap_() {
+  var cache = null, hit = null;
+  try { cache = CacheService.getScriptCache(); hit = JSON.parse(cache.get('kid_map') || 'null'); } catch (e) {}
+  if (hit) return hit;
+  var sh = gameSheet_(false), out = {};
+  if (sh && sh.getLastRow() >= 2) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, H.game.length).getValues().forEach(function (v) {
+      var raw = String(v[GC.kid - 1] || '');
+      if (!raw) return;
+      var k = FQ.kidParse(raw);
+      if (k.made) out[normSid_(v[GC.sid - 1])] = FQ.kidCode(k, Number(v[GC.lv - 1]) || 1);
+    });
+  }
+  try { if (cache) cache.put('kid_map', JSON.stringify(out), 120); } catch (e) {}
+  return out;
 }
 
 /* ศูนย์ฝึกทั้งโรงเรียน (ใช้ทำรายชื่อเยี่ยมชมและอันดับ) เก็บในแคช 2 นาที
@@ -3632,12 +5013,12 @@ function apiGameVisit_(req, like) {
     var key = String((req && req.k) || ''), hit = null;
     if (key === 'model') return visitModel_(a, like);
     if (/^[0-9a-f]{12}$/.test(key)) gamePeople_().forEach(function (p) { if (p.k === key) hit = p; });
-    if (!hit) return FQ.fail('ไม่พบศูนย์ฝึกนี้ ลองเปิดรายชื่อใหม่', 'NOT_FOUND');
+    if (!hit) return FQ.fail('ไม่พบบ้านนี้ ลองเปิดรายชื่อใหม่', 'NOT_FOUND');
     var sid = a.student.sid, me = hit.c === sid, today = todayKey_(), r, mineR;
     var run = function () {
       var sh = gameSheet_(like);
       r = gameRowOf_(sh, hit.c);
-      if (!r) return FQ.fail('ไม่พบศูนย์ฝึกนี้', 'NOT_FOUND');
+      if (!r) return FQ.fail('ไม่พบบ้านนี้', 'NOT_FOUND');
       mineR = me ? r : gameRowOf_(sh, sid);
       if (!like) return { ok: true };
       var pl = FQ.planLike({ given: mineR ? mineR.given : '', today: today, me: sid, target: hit.c });
@@ -3657,7 +5038,7 @@ function apiGameVisit_(req, like) {
     var C = FQ.centerParse(r.layout), B = FQ.centerBrief(C), given = FQ.likesGiven(mineR ? mineR.given : '', today);
     return {
       ok: true,
-      center: { k: hit.k, n: hit.n, r: hit.r, me: me, lv: r.lv || 1, pet: FQ.petView(r.pet, r.lv || 1, today, false), c: { r: B.r, s: B.s }, level: B.level, done: B.done, trophies: B.r, likes: r.likes, liked: given.indexOf(hit.c) >= 0, sign: FQ.signText(r.sign) },
+      center: { k: hit.k, n: hit.n, r: hit.r, me: me, lv: r.lv || 1, kid: r.kid && r.kid.made ? FQ.kidCode(r.kid, r.lv || 1) : '', pet: FQ.petView(r.pet, r.lv || 1, today, false), c: { r: B.r, s: B.s }, level: B.level, done: B.done, trophies: B.r, likes: r.likes, liked: given.indexOf(hit.c) >= 0, sign: FQ.signText(r.sign) },
       likesLeft: Math.max(0, FQ.CENTER.likesPerDay - given.length), result: like ? { kind: 'like' } : null
     };
   });
@@ -3791,7 +5172,9 @@ function teacherBoard_(req) {
   if (hit && hit.today === today) return hit;
   var s = readSettings_(), lw = FQ.addDays(today, -FQ.weekdayIdx(today) - 7), sc = null, dust = null;
   var st = FQ.boardStats({ settings: s, todayKey: today, roster: readRoster_(), logs: logsFromTable_(tail_(TAB.logs, H.logs, lw)) });
-  st.stars = (st.stars || []).map(function (x) { return { n: x.n, r: x.r, m: x.m, o: x.o, c: x.c, pk: x.ph ? photoKey_(x.ph) : '' }; });
+  var km = {};
+  try { km = kidMap_(); } catch (e) {}
+  st.stars = (st.stars || []).map(function (x) { return { n: x.n, r: x.r, m: x.m, o: x.o, c: x.c, pk: x.ph ? photoKey_(x.ph) : '', kid: km[x.code] || '' }; });
   try { sc = schoolGoal_(); } catch (e) {}
   try { dust = dustForTeacher_(); } catch (e) {}
   var trip = null;
@@ -4009,13 +5392,17 @@ function modelBrief_() {
   return m.show && m.level ? { k: 'model', s: m.level, t: m.r } : null;
 }
 function visitModel_(a, like) {
-  if (like) return FQ.fail('ศูนย์ฝึกต้นแบบกดถูกใจไม่ได้ ไปกดให้เพื่อนแทนนะ', 'MODEL');
+  if (like) return FQ.fail('บ้านต้นแบบกดถูกใจไม่ได้ ไปกดให้เพื่อนแทนนะ', 'MODEL');
   var m = readModel_();
-  if (!m.show || !m.level) return FQ.fail('ตอนนี้ครูปิดศูนย์ฝึกต้นแบบอยู่', 'NOT_FOUND');
+  if (!m.show || !m.level) return FQ.fail('ตอนนี้ครูปิดบ้านต้นแบบอยู่', 'NOT_FOUND');
   var mr = gameRowOf_(gameSheet_(false), a.student.sid), given = FQ.likesGiven(mr ? mr.given : '', todayKey_());
+  /* 6B-59 ตัวละคร + น้องของครูยืนในบ้านต้นแบบ */
+  var T = lzTeacher_(), tk = '', tp = null;
+  try { tk = T.kid ? FQ.kidCode(T.kid, T.lv) : ''; } catch (e) {}
+  if (T.pet && T.pet.sp) tp = { sp: T.pet.sp, stage: T.pet.lv >= 10 ? 4 : T.pet.lv >= 7 ? 3 : T.pet.lv >= 4 ? 2 : 1, tier: 1, wear: T.pet.wear || {}, name: T.pet.name || '' };
   return {
     ok: true,
-    center: { k: 'model', model: true, n: 'ศูนย์ฝึกต้นแบบ', r: 'จากคุณครู', me: false, lv: 1, pet: null, c: { r: m.r, s: m.s }, level: m.level, done: m.done, trophies: m.r, likes: 0, liked: false },
+    center: { k: 'model', model: true, n: 'บ้านต้นแบบ', r: 'จากคุณครู', me: false, lv: 1, pet: tp, kid: tk, c: { r: m.r, s: m.s }, level: m.level, done: m.done, trophies: m.r, likes: 0, liked: false },
     likesLeft: Math.max(0, FQ.CENTER.likesPerDay - given.length), result: null
   };
 }
@@ -4035,9 +5422,51 @@ function teacherCenterSave_(req) {
   });
 }
 
+/* ---------- 6B-61 การเข้าใช้แอป: บันทึกทุกครั้งที่เปิดแอป (status) ----------
+ * เขียนห่างกันอย่างน้อย SEEN_EVERY วินาทีต่อคน (กันเขียนชีตถี่ตอนสลับหน้าจอ) ชีตไม่ว่างก็ข้ามไป ไม่ให้เด็กรอ */
+var SEEN_EVERY = 300, SEEN_GAP = 30, SEEN_NOTE = 'ระบบเขียนเองทุกครั้งที่นักเรียนเปิดแอป (คนละ 1 แถว)\nรายวัน: วันที่ เวลาเปิดครั้งแรก-ครั้งล่าสุด x จำนวนครั้ง (เปิดห่างกัน 30 นาทีขึ้นไปนับเป็นครั้งใหม่)\nอย่าแก้หัวคอลัมน์';
+function seenSheet_(create) {
+  var ss = SpreadsheetApp.getActive(), sh = ss.getSheetByName(TAB.seen);
+  if (!sh && create) {
+    sh = ss.insertSheet(TAB.seen);
+    sh.getRange(1, 1, 1, H.seen.length).setValues([H.seen]);
+    header_(sh, H.seen.length);
+    sh.getRange(2, 1, 1000, 1).setNumberFormat('@');
+    sh.getRange(1, H.seen.length).setNote(SEEN_NOTE);
+    [110, 60, 140, 90, 600].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  }
+  return sh;
+}
+/* เลขประจำตัว → ข้อความรายวัน ของทุกคน (ครูอ่านครั้งเดียว) */
+function seenMap_() {
+  var sh = seenSheet_(false), out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  sh.getRange(2, 1, sh.getLastRow() - 1, H.seen.length).getValues().forEach(function (v) { var k = normSid_(v[0]); if (k) out[k] = String(v[4] || ''); });
+  return out;
+}
+function markSeen_(st) {
+  try {
+    if (!st || !st.sid) return;
+    var cache = CacheService.getScriptCache(), key = 'seen:' + st.sid;
+    if (cache.get(key)) return;
+    var lock = LockService.getScriptLock();
+    if (lock.tryLock ? !lock.tryLock(3000) : (lock.waitLock(3000), false)) return;
+    try {
+      var sh = seenSheet_(true), n = sh.getLastRow(), row = -1, old = '';
+      var rows = n >= 2 ? sh.getRange(2, 1, n - 1, 1).getValues() : [];
+      for (var i = 0; i < rows.length; i++) if (normSid_(rows[i][0]) === st.sid) { row = i + 2; break; }
+      if (row > 0) old = String(sh.getRange(row, H.seen.length).getValue() || '');
+      var now = new Date(), day = Utilities.formatDate(now, TZ, 'yyyy-MM-dd'), hm = Utilities.formatDate(now, TZ, 'HH:mm');
+      var txt = FQ.seenMark(old, day, hm, SEEN_GAP), V = FQ.seenView(txt, day, 0);
+      sh.getRange(row > 0 ? row : Math.max(2, n + 1), 1, 1, H.seen.length).setValues([["'" + st.sid, st.classId || '', "'" + V.last, V.days, txt]]);
+    } finally { lock.releaseLock(); }
+    cache.put(key, '1', SEEN_EVERY);
+  } catch (e) {}
+}
+
 /* ---------- ค้นหานักเรียน + แก้เลขประจำตัว (โหมดครู) ---------- */
 function teacherStudents_(req, s) {
-  var t = table_(TAB.roster, H.roster, H.rosterOpt), I = t.idx, out = [];
+  var t = table_(TAB.roster, H.roster, H.rosterOpt), I = t.idx, out = [], seen = seenMap_(), today = todayKey_();
   t.data.forEach(function (r, i) {
     var st = studentFromRow_(t, r, i + 2);
     if (!st.sid) return;
@@ -4045,10 +5474,11 @@ function teacherStudents_(req, s) {
     out.push({
       sid: st.sid, name: st.name, grade: st.grade, room: st.room, no: st.no, classId: st.classId,
       active: st.active, hasPin: !!st.pinHash, created: st.created || '',
-      last: Object.prototype.toString.call(last) === '[object Date]' ? Utilities.formatDate(last, TZ, 'yyyy-MM-dd HH:mm') : String(last || '').replace(/^'/, '').slice(0, 16)
+      last: Object.prototype.toString.call(last) === '[object Date]' ? Utilities.formatDate(last, TZ, 'yyyy-MM-dd HH:mm') : String(last || '').replace(/^'/, '').slice(0, 16),
+      seen: (function (V) { return { last: V.last, days: V.days, week: V.week }; })(FQ.seenView(seen[st.sid], today, 0))
     });
   });
-  return { students: out, sidLen: s.sidLen };
+  return { students: out, sidLen: s.sidLen, seenOn: !!seenSheet_(false), today: today };
 }
 
 /* ข้อมูลนักเรียน 1 คนสำหรับครู: สรุป + 14 วันล่าสุด (บันทึก ภารกิจ คำถาม คลิป) */
@@ -4062,7 +5492,8 @@ function teacherStudent_(req, s) {
     sid: st.sid, name: st.name, grade: st.grade, room: st.room, no: st.no, classId: st.classId, nick: st.nick,
     active: st.active, hasPin: !!st.pinHash, fails: st.fails, locked: !!(st.lockUntil && st.lockUntil.getTime() > now.getTime()),
     created: st.created || '',
-    last: Object.prototype.toString.call(last) === '[object Date]' ? Utilities.formatDate(last, TZ, 'yyyy-MM-dd HH:mm') : String(last || '').replace(/^'/, '').slice(0, 16)
+    last: Object.prototype.toString.call(last) === '[object Date]' ? Utilities.formatDate(last, TZ, 'yyyy-MM-dd HH:mm') : String(last || '').replace(/^'/, '').slice(0, 16),
+    seen: FQ.seenView(seenMap_()[st.sid], todayKey_(), 120), today: todayKey_()
   };
   if (!st.classId) return { student: info, summary: null, days: [] };
   var c = loadApi_(), a = { ok: true, klass: klassOf_(c, st), student: st }, mine = loadMine_(c, a), sv = status_(c, a, mine);
@@ -4748,8 +6179,8 @@ function readEvents_() {
   return out;
 }
 
-var KIND_BY_SHEET = { 'คำถาม': 'quiz', 'อีเวนต์': 'event', 'กำลังใจ': 'cheer', 'คลิป': 'clip', 'นักสู้ฝุ่น': 'dust', 'สิ่งที่อยากได้': 'wish' };
-var SHEET_BY_KIND = { quiz: 'คำถาม', event: 'อีเวนต์', cheer: 'กำลังใจ', clip: 'คลิป', dust: 'นักสู้ฝุ่น', wish: 'สิ่งที่อยากได้' };
+var KIND_BY_SHEET = { 'คำถาม': 'quiz', 'อีเวนต์': 'event', 'กำลังใจ': 'cheer', 'คลิป': 'clip', 'นักสู้ฝุ่น': 'dust', 'สิ่งที่อยากได้': 'wish', 'ปาร์ตี้': 'party' };
+var SHEET_BY_KIND = { quiz: 'คำถาม', event: 'อีเวนต์', cheer: 'กำลังใจ', clip: 'คลิป', dust: 'นักสู้ฝุ่น', wish: 'สิ่งที่อยากได้', party: 'ปาร์ตี้' };
 function extrasFromTable_(t) {
   var I = t.idx, tz = sheetTz_(), base = t.base || 2, out = [];
   t.data.forEach(function (r, i) {
@@ -4760,6 +6191,7 @@ function extrasFromTable_(t) {
     if (kind === 'cheer') { var c = /\d{1,10}/.exec(ref); ref = c ? c[0] : ''; }
     if (kind === 'clip') ref = TYPE_BY_SHEET[ref.split(/[\s:]/)[0]] || '';
     if (kind === 'wish') ref = '';
+    if (kind === 'party') ref = '';
     out.push({
       row: i + base, id: String(r[I['รหัส']] || '').trim(), date: date, classId: String(r[I['ห้อง']]).trim(), code: code,
       kind: kind, ref: ref, answer: LETTERS.indexOf(String(r[I['คำตอบ']] || '').trim().charAt(0)),
@@ -4783,7 +6215,7 @@ function writeExtra_(t, rec, now) {
   row[I['ประเภท']] = SHEET_BY_KIND[rec.kind];
   row[I['เรื่อง']] = cleanText_(rec.kind === 'event' ? rec.ref + ' ' + (rec.text || '') : rec.kind === 'cheer' ? 'ให้กำลังใจ ' + rec.ref :
     rec.kind === 'clip' ? SHEET_BY_TYPE[rec.ref] + ' ' + (rec.text || '') : rec.kind === 'dust' ? rec.ref + ' ' + (rec.text || '') :
-    rec.kind === 'wish' ? 'ตอบป๊อปอัป (ดูคำตอบในแท็บ ' + TAB.wish + ')' : rec.ref, 160);
+    rec.kind === 'wish' ? 'ตอบป๊อปอัป (ดูคำตอบในแท็บ ' + TAB.wish + ')' : rec.kind === 'party' ? 'ปาร์ตี้ห้องพักผ่อน' : rec.ref, 160);
   row[I['คำตอบ']] = rec.kind === 'quiz' ? LETTERS[rec.answer] || '' : rec.kind === 'cheer' ? '👏' : rec.kind === 'clip' ? '▶ ดูครบ' : 'ทำแล้ว';
   row[I['ผล']] = rec.kind === 'quiz' ? (rec.ok ? 'ถูก' : 'ผิด') : rec.kind === 'clip' ? 'ดูครบ' : 'ทำแล้ว';
   t.sheet.appendRow(row);
@@ -5407,7 +6839,8 @@ function rebuildSummary_() {
     return (a.grade || 99) - (b.grade || 99) || (a.room || 99) - (b.room || 99) ||
       (a.no || 999) - (b.no || 999) || (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0);
   };
-  var tlist = [];
+  var tlist = [], kmap = {};
+  try { kmap = kidMap_(); } catch (e) {}
   var rows = c.roster.filter(function (s) { return s.active; }).sort(order).map(function (s) {
     var mine = bySid[s.sid] || [];
     tlist.push({ s: s, logs: mine, done: doneBy[s.sid] || [], extra: extraBy[s.sid] || [] });
@@ -5439,7 +6872,7 @@ function rebuildSummary_() {
     people.push({
       sid: s.sid, name: s.nick || ('เลขที่ ' + (s.no || '?')), classId: s.classId, arc: xp.level.arc, lv: xp.level.lv,
       week: start ? xp.week : 0, total: xp.total, moved: wk.moved, minutes: wk.minutes, member: !!s.pinHash && !!s.classId,
-      card: cardKey_(s.sid), outfit: of ? of.id : '', color: cf ? cf.id : '',
+      card: cardKey_(s.sid), outfit: of ? of.id : '', color: cf ? cf.id : '', kid: kmap[s.sid] || '',
       ph: s.photo && s.photoOk === 'อนุมัติ' ? photoKey_(s.photo) : ''
     });
     snaps.push({
@@ -5492,7 +6925,7 @@ function writeCache_(people, snaps, cut, s, today, teacher) {
   return rows.length - 2;
 }
 
-    return { doPost: doPost, setup_: setup_, rebuildSummary_: rebuildSummary_, FQ: FQ, SETTING_ROWS: SETTING_ROWS, teacherHash_: teacherHash_, todayKey_: todayKey_, cardKey_: cardKey_ };
+    return { doPost: doPost, setup_: setup_, rebuildSummary_: rebuildSummary_, FQ: FQ, SETTING_ROWS: SETTING_ROWS, teacherHash_: teacherHash_, todayKey_: todayKey_, cardKey_: cardKey_, gameSheet_: gameSheet_, gameRowOf_: gameRowOf_, gameWrite_: gameWrite_, seenSheet_: seenSheet_ };
   })(SpreadsheetApp, Utilities, PropertiesService, LockService, DriveApp, ContentService, CacheService, ScriptApp, Session, UrlFetchApp);
 
   /* ---------- เก็บลงเครื่อง ---------- */
@@ -5561,6 +6994,9 @@ function writeCache_(people, snaps, cut, s, today, teacher) {
     var F = GS.FQ, today = GS.todayKey_(), monday = F.addDays(today, -F.weekdayIdx(today)), R = rng(2569);
     var S = sheets['ตั้งค่า'].cells, label = function (k) { return GS.SETTING_ROWS.filter(function (d) { return d[1] === k; })[0][0]; };
     S.filter(function (x) { return x && x[0] === label('programStart'); })[0][1] = F.addDays(monday, -21);
+    /* โหมดตัวอย่าง: ห้องพักผ่อนแชทได้ทั้งวัน (ของจริงครูตั้ง 06:00–20:00) */
+    S.filter(function (x) { return x && x[0] === label('chatFrom'); })[0][1] = '00:00';
+    S.filter(function (x) { return x && x[0] === label('chatTo'); })[0][1] = '00:00';
     props.TEACHER_HASH = GS.teacherHash_('demo1234');
     /* ศูนย์ฝึกต้นแบบของครู (เปิดให้นักเรียนเยี่ยมชม) */
     props.TCENTER = JSON.stringify({ v: 3, lv: 46, show: true, at: today + ' 08:00' });
@@ -5630,6 +7066,23 @@ function writeCache_(people, snaps, cut, s, today, teacher) {
     logs.sort(byTime).forEach(function (o) { sheets['บันทึก'].appendRow(rowOf('บันทึก', o)); });
     done.sort(byTime).forEach(function (o) { sheets['ภารกิจที่ทำ'].appendRow(rowOf('ภารกิจที่ทำ', o)); });
     extra.sort(byTime).forEach(function (o) { sheets['กิจกรรมเสริม'].appendRow(rowOf('กิจกรรมเสริม', o)); });
+    /* 6B-61 การเข้าใช้แอปตัวอย่าง: วันที่มีบันทึก = วันที่เปิดแอป + สุ่มวันที่เปิดดูเฉย ๆ · บางคนหายไปนาน */
+    var SR = rng(611), seenOf = {}, SS = GS.seenSheet_(true), hm = function (h, m) { return ('0' + h).slice(-2) + ':' + ('0' + m).slice(-2); };
+    logs.concat(done).forEach(function (o) {
+      var t = String(o['เวลาที่ส่ง']);
+      if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(t)) (seenOf[o['เลขประจำตัว']] = seenOf[o['เลขประจำตัว']] || []).push([t.slice(0, 10), t.slice(11, 16)]);
+    });
+    SS.cells.splice(1); /* ตอนสมัครเด็กตัวอย่าง ระบบนับว่าเข้าวันนี้ทุกคน: ล้างแล้วใส่ประวัติตัวอย่างแทน */
+    kids.forEach(function (k, i) {
+      var arr = (seenOf[k.sid] || []).slice(), txt = '';
+      for (var d = 1; d <= 26; d++) if (SR() < 0.2) arr.push([F.addDays(today, -d), hm(7 + Math.floor(SR() * 13), Math.floor(SR() * 60))]);
+      arr.slice().forEach(function (x) { if (SR() < 0.45) { var m = F.minOfDay(x[1], 0) + 35 + Math.floor(SR() * 200); if (m < 1380) arr.push([x[0], hm(Math.floor(m / 60), m % 60)]); } });
+      if (i % 7 === 3) arr = arr.filter(function (x) { return x[0] < F.addDays(today, -9); });
+      arr.sort(function (a, b) { return (a[0] + a[1]) < (b[0] + b[1]) ? -1 : 1; }).forEach(function (x) { if (x[0] < today) txt = F.seenMark(txt, x[0], x[1], 30); });
+      if (!txt) return;
+      var V = F.seenView(txt, today, 0);
+      SS.appendRow(["'" + k.sid, k.cls, "'" + V.last, V.days, txt]);
+    });
     /* ผลสมรรถภาพ 2 ภาคเรียนของนักเรียนตัวอย่าง */
     [['1/2569', 4, 12, 20, 88], ['2/2569', 7, 17, 18, 101]].forEach(function (r) {
       sheets['สมรรถภาพ'].appendRow(rowOf('สมรรถภาพ', { 'เลขประจำตัว': '9999', 'ห้อง': 'ป.4/1', 'เลขที่': 30, 'ภาคเรียน': r[0], 'นั่งงอตัว (ซม.)': r[1], 'ดันพื้น 30 วิ (ครั้ง)': r[2], 'ลุกนั่ง 60 วิ (ครั้ง)': r[3], 'ยืนยกเข่า 3 นาที (ครั้ง)': r[4], 'บันทึกเมื่อ': today + ' 10:00:00' }));
@@ -5686,21 +7139,86 @@ function writeCache_(people, snaps, cut, s, today, teacher) {
         if (post({ action: 'photo', token: tokens[sid], mime: 'image/jpeg', data: img('face', 31 + q * 7) }).ok) post({ action: 'tphoto', token: tt, sid: sid, approve: true });
       });
     })();
+    /* 6B-42 ตัวละครของเพื่อนตัวอย่าง (เด็กตัวอย่าง 9999 ใช้ตัวเริ่มต้น จะได้ลองแต่งเอง) */
+    /* ตัวที่ 4 = เลเวลที่โชว์ในห้องพักผ่อน (ออร่า + ไอคอนระดับ) ให้เห็นหลายระดับ */
+    [['1401', 's1.twin.purple.round.collar.mint.skirt.navy', { hat: 'catears', tail: 'cattail', hand: 'catpaw' }, 10],
+     ['1402', 's3.bob.rainbow.smile.hoodie.pink.skirt.navy', { hat: 'bunny', tail: 'bunnytail' }, 5],
+     ['1301', 's2.spiky.flame.star.dragon.red.shorts.black', { back: 'cosmicwings' }, 9],
+     ['1501', 's4.buzz.black.round.astro.lime.jogger.navy', { hat: 'puphood', tail: 'dogtail' }, 7],
+     ['1601', 's2.odango.pink.wink.godrobe.orange.tutu.navy', { back: 'godwings', hat: 'halo' }, 6],
+     ['1403', 's5.curly.starry.smile.hero.red.pants.brown', { neck: 'rkwind', face: 'sun' }, 4],
+     ['1201', 's3.braid.dbrown.round.uniform.pink.longskirt.navy', { hat: 'flower', neck: 'malai' }, 2]].forEach(function (x) {
+      var sh = GS.gameSheet_(true), r = GS.gameRowOf_(sh, x[0]);
+      if (!r) return;
+      var own = x[1].split('.').map(function (v, i) { return F.KID.keys[i] + ':' + v; }).concat(Object.keys(x[2]).map(function (k) { return x[2][k]; }));
+      GS.gameWrite_(sh, r, x[0], r.room, { kid: F.kidParse({ lk: x[1], own: own, wear: x[2] }), kidSpent: 0, lv: x[3] });
+    });
+    /* 6B-41 ห้องพักผ่อน: ข้อความตัวอย่างจากเพื่อน (ลงแท็บ แชท ด้วย) */
+    ['วันนี้ใครวิ่งบ้าง 🏃', 'ฉันขยับครบ 60 นาทีแล้ว!', 'ไปเล่นฟุตบอลกันไหม ⚽'].forEach(function (t, i) {
+      post({ action: 'lsay', token: tokens[LZ_BOTS[i]], text: t });
+    });
+    lzMem = {};
     GS.rebuildSummary_();
     persist();
   }
 
   /* ---------- ทางเข้าจากหน้าเว็บ ---------- */
-  var WRITES = { register: 1, submit: 1, delete: 1, mission: 1, quest: 1, clip: 1, quiz: 1, event: 1, profile: 1, photo: 1, photodel: 1, cheer: 1, tphoto: 1, tfitsave: 1, dust: 1 };
+  var WRITES = { register: 1, submit: 1, delete: 1, mission: 1, quest: 1, clip: 1, quiz: 1, event: 1, profile: 1, photo: 1, photodel: 1, cheer: 1, tphoto: 1, tfitsave: 1, dust: 1, ljoin: 1 };
   /* โหมดตัวอย่าง: วันนี้เป็นวันฝุ่นสีส้มเสมอ (ครูเปลี่ยนสีเองได้ในโหมดครู) */
   function demoDust() {
     var t = GS.todayKey_(), d = null;
     try { d = JSON.parse(props.DUST || 'null'); } catch (e) {}
     if (!d || d.date !== t) props.DUST = JSON.stringify({ date: t, v: 52.4, lv: 4, at: t + ' 13:00', st: 'เขตปทุมวัน (ข้อมูลตัวอย่าง)', id: 'demo', max: 4, ovr: 0, err: '' });
   }
+  /* 6B-41 เพื่อนตัวอย่างในห้องพักผ่อน: ออนไลน์อยู่เสมอ และพูดบ้างเป็นครั้งคราว */
+  var LZ_BOTS = ['1401', '1402', '1301', '1501', '1601'], LZ_LINES = ['สู้ ๆ นะทุกคน 💪', 'ดื่มน้ำกันด้วยนะ 💧', 'ใครอยากปาร์ตี้บ้าง 🎉', 'น้องคู่หูของฉันกินแอปเปิ้ลแล้ว 🍎', 'เย็นนี้ไปปั่นจักรยานกัน 🚲', 'ศูนย์ฝึกฉันได้ถ้วยแล้ว 🏆'];
+  var lzBotTok = {}, lzBotAt = 0, lzSayAt = 0;
+  function lzBots(body) {
+    if (!body || body.action !== 'lounge') return;
+    var now = Date.now();
+    if (now - lzBotAt > 25000) {
+      lzBotAt = now;
+      LZ_BOTS.forEach(function (sid) {
+        if (!lzBotTok[sid]) { var r = JSON.parse(GS.doPost({ postData: { contents: JSON.stringify({ action: 'login', studentId: sid, pin: '1234' }) } }).body); if (r && r.token) lzBotTok[sid] = r.token; }
+        if (lzBotTok[sid]) GS.doPost({ postData: { contents: JSON.stringify({ action: 'lounge', token: lzBotTok[sid] }) } });
+      });
+    }
+    if (!body.peek && now - lzSayAt > 20000 && Math.random() < 0.35) {
+      lzSayAt = now;
+      var sid = LZ_BOTS[Math.floor(Math.random() * LZ_BOTS.length)];
+      if (lzBotTok[sid]) GS.doPost({ postData: { contents: JSON.stringify({ action: 'lsay', token: lzBotTok[sid], text: LZ_LINES[Math.floor(Math.random() * LZ_LINES.length)] }) } });
+    }
+  }
+  /* 6B-48 เพื่อนตัวอย่างรับคำท้าประลองน้องเอง แล้วเลือกท่าแบบสุ่ม (ทำผ่านหลังบ้านตัวจริงด้วยตั๋วของเพื่อน) */
+  var lzBotWait = {};
+  function lzBotBattle(body) {
+    if (!body || !/^(lounge|bstate|bmove|bchal|bans)$/.test(body.action)) return;
+    var c = CacheService.getScriptCache(), now = Date.now();
+    LZ_BOTS.forEach(function (sid) {
+      var tok = lzBotTok[sid];
+      if (!tok) return;
+      var id = null, B = null;
+      try { id = JSON.parse(c.get('lzbp_' + sid) || 'null'); B = id ? JSON.parse(c.get('lzb_' + id) || 'null') : null; } catch (e) {}
+      if (!B) return;
+      var side = B.a.sid === sid ? 'a' : 'b', X = B[side];
+      if (B.st === 'inv' && side === 'b' && now < B.exp) {
+        if (!lzBotWait[id]) lzBotWait[id] = now + 1200 + Math.random() * 1500;
+        if (now >= lzBotWait[id]) GS.doPost({ postData: { contents: JSON.stringify({ action: 'bans', token: tok, id: id, ok: true }) } });
+        return;
+      }
+      if (B.st !== 'fight' || X.m) return;
+      var key = id + '_' + B.turn;
+      if (!lzBotWait[key]) lzBotWait[key] = now + 900 + Math.random() * 2600;
+      if (now < lzBotWait[key]) return;
+      var r = Math.random(), m = X.sp >= 3 ? 'sp' : X.hp / X.max < 0.35 && r < 0.45 ? 'rest' : r < 0.28 ? 'def' : 'atk';
+      GS.doPost({ postData: { contents: JSON.stringify({ action: 'bmove', token: tok, id: id, m: m }) } });
+    });
+  }
   function api(body) {
     var out;
     try { demoDust(); } catch (e) {}
+    try { lzBots(body); } catch (e) {}
+    try { lzBotBattle(body); } catch (e) {}
     try { out = JSON.parse(GS.doPost({ postData: { contents: JSON.stringify(body || {}) } }).body); }
     catch (e) { out = { ok: false, code: 'DEMO_ERR', error: 'โหมดตัวอย่างขัดข้อง: ' + (e && e.message) }; }
     if (WRITES[body && body.action] && out && out.ok !== false) { try { GS.rebuildSummary_(); } catch (e) {} }
