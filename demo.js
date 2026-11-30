@@ -792,13 +792,8 @@ var FQ = (function () {
       dustCount++;
       give(x.date, 'dust', s.xpDust);
     });
-    /* 6B-39 บอกสิ่งที่อยากได้: ได้แต้มครั้งเดียว (ครั้งแรกที่ตอบ) ครูใส่ ไม่นับ = ข้ามแถวนั้น */
-    var wishAt = '';
-    (o.extra || []).forEach(function (x) {
-      if (x.kind !== 'wish' || x.check === 'ไม่นับ' || !x.date || x.date < start || x.date > today) return;
-      if (!wishAt || x.date < wishAt) wishAt = x.date;
-    });
-    if (wishAt) give(wishAt, 'wish', s.xpWish);
+    /* 6B-39/6B-62 บอกสิ่งที่อยากได้: ได้แต้มรอบละครั้ง (ห่างจากรอบที่ได้แต้มก่อนหน้า 7 วันขึ้นไป) ครูใส่ ไม่นับ = ข้ามแถวนั้น */
+    wishRounds(o.extra, start, today).forEach(function (d) { give(d, 'wish', s.xpWish); });
     /* 6B-41 ปาร์ตี้ห้องพักผ่อน: ได้แต้มวันละครั้ง */
     var partyDay = {};
     (o.extra || []).forEach(function (x) {
@@ -1781,21 +1776,44 @@ var FQ = (function () {
   }
   function wishLabels(ids) { return wishIds(ids).map(function (x) { var w = find(WISHES, x); return w.icon + ' ' + w.label; }); }
   function wishText(v) { return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, WISH_TEXT_MAX); }
-  function wishOn(exMine, today) { for (var i = 0; i < (exMine || []).length; i++) if (exMine[i].kind === 'wish' && (!today || exMine[i].date === today)) return exMine[i]; return null; }
-  /* ข้อมูลป๊อปอัปในหน้าหลักของเด็ก: ask = ควรเด้ง (ยังไม่เคยตอบ) · bonus = แต้มที่จะได้ถ้าตอบตอนนี้ */
+  /* 6B-62 บอกได้รอบละครั้ง: ตอบแล้วต้องรอครบ 7 วัน (นับจากวันที่ตอบล่าสุด) ถึงบอกใหม่ได้ · ได้แต้มทุกรอบ */
+  var WISH_EVERY = 7;
+  /* วันที่ตอบล่าสุด (นับทุกแถว รวมแถวที่ครูใส่ ไม่นับ) */
+  function wishLast(exMine) {
+    var l = '';
+    (exMine || []).forEach(function (x) { if (x && x.kind === 'wish' && x.date && x.date > l) l = x.date; });
+    return l;
+  }
+  /* วันที่ได้แต้ม: เรียงวัน แล้วนับรอบละครั้ง ห่างจากรอบที่ได้แต้มก่อนหน้า 7 วันขึ้นไป · ข้ามแถว ไม่นับ */
+  function wishRounds(list, start, today) {
+    var ds = [], out = [];
+    (list || []).forEach(function (x) {
+      if (!x || x.kind !== 'wish' || x.check === 'ไม่นับ' || !x.date || (start && x.date < start) || (today && x.date > today)) return;
+      ds.push(x.date);
+    });
+    ds.sort();
+    ds.forEach(function (d) { if (!out.length || d >= addDays(out[out.length - 1], WISH_EVERY)) out.push(d); });
+    return out;
+  }
+  /* ข้อมูลป๊อปอัปในหน้าหลักของเด็ก: ask = ถึงรอบตอบ (ยังไม่เคยตอบ หรือครบ 7 วันแล้ว) · next = วันที่บอกใหม่ได้ · bonus = แต้มที่จะได้ถ้าตอบตอนนี้ */
   function wishView(exMine, s, today) {
-    var ever = !!wishOn(exMine, ''), td = !!wishOn(exMine, today);
-    return { on: !!s.wishOn, ask: !!s.wishOn && !ever, answered: ever, today: td, bonus: ever ? 0 : s.xpWish, max: WISH_TEXT_MAX,
+    var last = wishLast(exMine), next = last ? addDays(last, WISH_EVERY) : '', due = !last || today >= next;
+    return { on: !!s.wishOn, ask: !!s.wishOn && due, answered: !!last, today: !!last && last === today, last: last, next: next,
+      left: due ? 0 : dayNum(next) - dayNum(today), every: WISH_EVERY, bonus: due ? s.xpWish : 0, max: WISH_TEXT_MAX,
       opts: WISHES.map(function (w) { return { id: w.id, icon: w.icon, label: w.label }; }) };
   }
-  /* ส่งสิ่งที่อยากได้ o.entry = { wants: [id], text } วันละ 1 ครั้ง */
+  /* ส่งสิ่งที่อยากได้ o.entry = { wants: [id], text } รอบละ 1 ครั้ง (ทุก 7 วัน) */
   function planWish(o) {
     var s = o.settings, today = o.todayKey, e = o.entry || {};
     if (!s.wishOn) return fail('ตอนนี้ครูปิดการบอกสิ่งที่อยากได้ไว้นะ', 'OFF');
     var ids = wishIds(e.wants), text = wishText(e.text);
     if (!ids.length && !text) return fail('เลือกสิ่งที่อยากได้อย่างน้อย 1 อย่าง หรือพิมพ์บอกครูก่อนนะ', 'EMPTY');
     var mine = mineOf(o.logs, o.klass, o.student), doneMine = missionsOf(o.done, o.student), more = moreOf(o);
-    if (wishOn(more.extra, today)) return fail('วันนี้บอกครูแล้ว พรุ่งนี้บอกเพิ่มได้นะ', 'DONE');
+    var last = wishLast(more.extra);
+    if (last && today < addDays(last, WISH_EVERY)) {
+      var left = dayNum(addDays(last, WISH_EVERY)) - dayNum(today);
+      return fail('บอกครูไปแล้ว อีก ' + left + ' วันบอกใหม่ได้นะ', 'DONE');
+    }
     var rec = { id: o.id, date: today, classId: o.klass.id, code: o.student.code, kind: 'wish', ref: ids.join(','), text: text, answer: -1, ok: true, check: '', row: 0 };
     var xb = xpStatus(mine, doneMine, o.klass, s, today, more);
     var xa = xpStatus(mine, doneMine, o.klass, s, today, { extra: more.extra.concat([rec]), events: more.events });
@@ -3286,7 +3304,7 @@ var FQ = (function () {
     findDeletable: findDeletable, canDelete: canDelete,
     GAME: GAME, gameItem: gameItem, gameSize: gameSize, gameParse: gameParse, gameSpent: gameSpent, gameStars: gameStars, gameExtent: gameExtent,
     DUST: DUST, DUST_TASKS: DUST_TASKS, dustLevel: dustLevel, dustPick: dustPick, dustMerge: dustMerge, dustView: dustView, dustTaskFor: dustTaskFor, dustBlock: dustBlock, planDust: planDust,
-    WISHES: WISHES, wishIds: wishIds, wishLabels: wishLabels, wishText: wishText, wishView: wishView, planWish: planWish,
+    WISHES: WISHES, wishIds: wishIds, wishLabels: wishLabels, wishText: wishText, wishView: wishView, planWish: planWish, wishRounds: wishRounds, wishLast: wishLast, WISH_EVERY: WISH_EVERY,
     LOUNGE: LOUNGE, minOfDay: minOfDay, hhmm: hhmm, seenParse: seenParse, seenMark: seenMark, seenView: seenView, chatOpenAt: chatOpenAt, chatNorm: chatNorm, chatClean: chatClean, chatCheck: chatCheck, loungeWho: loungeWho, planParty: planParty,
     PETLV: PETLV, PETXP: PETXP, petLevel: petLevel, petMigrate: petMigrate,
     QUIZ: QUIZ, QUIZ_RULE: QUIZ_RULE, quizPick: quizPick, quizOrder: quizOrder, quizShow: quizShow, miniParse: miniParse, miniLeft: miniLeft, miniAward: miniAward, miniAdd: miniAdd, MINI: MINI, TF: TF, FOODQ: FOODQ, GAMES: GAMES, miniGamePick: miniGamePick, miniGameView: miniGameView, miniGameScore: miniGameScore, miniTier: miniTier, miniActScore: miniActScore, BAT: BAT, batStats: batStats, batNew: batNew, batStart: batStart, batLive: batLive, batMove: batMove, batTick: batTick, batTurn: batTurn, batQuit: batQuit, batView: batView, batParse: batParse, batAward: batAward, batBoard: batBoard, batWeek: batWeek, batTeachPet: batTeachPet, batTeachFighter: batTeachFighter, batAi: batAi, batCpu: batCpu, batAwardT: batAwardT, batTeachDone: batTeachDone,
@@ -3378,14 +3396,14 @@ var SETTING_ROWS = [
   ['โหมดฝุ่นเริ่มที่สี', 'dustFrom', 'ส้ม', 'เหลือง / ส้ม / แดง  ถึงสีนี้ = วันฝุ่น: แอปเตือนให้ขยับในบ้าน ภารกิจกลางแจ้งสลับเป็นในบ้าน น้องใส่หน้ากาก มีภารกิจนักสู้ฝุ่น · ครูเปลี่ยนสีของวันนี้เองได้ในโหมดครู'],
   ['พิกัดโรงเรียน (ละติจูด,ลองจิจูด)', 'dustPlace', '13.746,100.518', 'ใช้หาสถานีวัดฝุ่นที่ใกล้ที่สุด ค่าเริ่มต้นคือแถวหัวลำโพง คัดลอกพิกัดจาก Google Maps มาวางได้ เช่น 13.7465,100.5182'],
   ['รหัสสถานี Air4Thai (ไม่บังคับ)', 'dustStation', '', 'ว่างไว้ = ใช้สถานีที่ใกล้โรงเรียนที่สุด ใส่รหัส เช่น bkp97t = ใช้สถานีนี้เสมอ'],
-  ['ป๊อปอัป สิ่งที่อยากได้ (ช่วงทดลอง)', 'wishOn', 'เปิด', 'เปิด = เด็กที่ยังไม่เคยตอบเห็นป๊อปอัปถามสิ่งที่อยากได้ วันละครั้ง (กดไว้ทีหลังได้) คำตอบอยู่ในแท็บ สิ่งที่อยากได้ · ปิด = ไม่เด้ง'],
+  ['ป๊อปอัป สิ่งที่อยากได้ (ช่วงทดลอง)', 'wishOn', 'เปิด', 'เปิด = เด็กที่ยังไม่เคยตอบเห็นป๊อปอัปถามสิ่งที่อยากได้ วันละครั้ง (กดไว้ทีหลังได้) · ตอบแล้วเด้งถามใหม่อาทิตย์ละครั้ง (ครบ 7 วันจากที่ตอบล่าสุด) บอกได้รอบละครั้ง · คำตอบอยู่ในแท็บ สิ่งที่อยากได้ · ปิด = ไม่เด้ง'],
   ['ห้องพักผ่อน (แชท ปาร์ตี้)', 'loungeOn', 'เปิด', 'เปิด = เด็กเห็นเพื่อนที่ออนไลน์ แชท และปาร์ตี้ร่วมกันได้ (ทั้งโรงเรียน) · ปิด = ซ่อนห้องพักผ่อน · แชทเก็บไว้ในแท็บ แชท'],
   ['ห้องพักผ่อน: แชทได้ตั้งแต่', 'chatFrom', '06:00', 'เวลาเริ่มส่งข้อความได้ (ชั่วโมง:นาที) นอกเวลา เข้าห้องได้แต่ส่งข้อความและเริ่มปาร์ตี้ไม่ได้'],
   ['ห้องพักผ่อน: แชทได้ถึง', 'chatTo', '20:00', 'หลังเวลานี้ส่งข้อความไม่ได้'],
   ['ปาร์ตี้: ได้แต้ม (วันละครั้ง)', 'xpParty', 20, 'อยู่ในปาร์ตี้ได้แต้มวันละครั้ง ครูใส่ ไม่นับ ในแท็บกิจกรรมเสริม = ไม่ให้แต้มแถวนั้น'],
   ['ปาร์ตี้: ต้องออนไลน์อย่างน้อย (คน)', 'partyMin', 3, 'จำนวนคนในห้องพักผ่อนที่ต้องมีถึงจะเริ่มปาร์ตี้ได้'],
   ['ประลองน้อง (สู้สดในห้องพักผ่อน)', 'batOn', 'เปิด', 'เปิด = เด็กแตะเพื่อนในห้องพักผ่อนแล้วท้าประลองน้องได้ ชนะ 5 เหรียญ 3 ถ้วย แพ้ 2 เหรียญ 1 ถ้วย (นับวันละ 5 ครั้ง) · ปิด = ไม่มีปุ่มท้าประลอง ผลอยู่ในแท็บศูนย์ฝึก คอลัมน์ ประลองน้อง'],
-  ['สิ่งที่อยากได้: ตอบครั้งแรกได้แต้ม', 'xpWish', 20, 'ได้ครั้งเดียว ตอบครั้งต่อไปไม่ได้แต้มเพิ่ม (บอกได้วันละครั้ง) ครูใส่ ไม่นับ ในแท็บกิจกรรมเสริม = ไม่ให้แต้มแถวนั้น'],
+  ['สิ่งที่อยากได้: แต้มที่ได้ต่อรอบ', 'xpWish', 20, 'ได้ทุกครั้งที่ตอบ (บอกได้รอบละครั้ง ทุก 7 วัน) ครูใส่ ไม่นับ ในแท็บกิจกรรมเสริม = ไม่ให้แต้มแถวนั้น'],
   ['ภารกิจนักสู้ฝุ่น: ได้แต้ม', 'xpDust', 10, 'วันฝุ่นเยอะ เด็กได้ภารกิจพิเศษ 1 ข้อ ทำครบ 3 วันได้สติกเกอร์นักสู้ฝุ่น'],
   ['โบนัสไฟต่อเนื่อง 3 วัน', 'xpStreak3', 15, 'บันทึกการขยับติดกันครบ 3 วัน ได้ 1 ครั้งต่อรอบ'],
   ['โบนัสไฟต่อเนื่องทุก 7 วัน', 'xpStreak7', 50, 'ครบ 7, 14, 21 … วัน'],
@@ -3411,13 +3429,16 @@ var TEXT_SETTINGS = ['programStart', 'levelXp', 'xpMissionDiff', 'diffUnlock', '
 /* ป้ายเก่าในแท็บตั้งค่าของชีตที่ติดตั้งก่อนเปลี่ยนเป็นคลิป: ยังอ่านค่าได้ ไม่ต้องแก้ชีต */
 var SETTING_ALIASES = {
   'แต้มภารกิจวิดีโอประจำสัปดาห์': 'xpMissionVideo', 'โบนัสแนบรูป': 'xpPhotoBonus', 'รับรูปและวิดีโอ': 'proofOn',
-  'เก็บรูปไว้ (วัน)': 'photoKeepDays', 'เก็บวิดีโอไว้ (วัน)': 'videoKeepDays'
+  'เก็บรูปไว้ (วัน)': 'photoKeepDays', 'เก็บวิดีโอไว้ (วัน)': 'videoKeepDays',
+  'สิ่งที่อยากได้: ตอบครั้งแรกได้แต้ม': 'xpWish'
 };
 var SETTING_OLD_NOTES = {
   'โบนัสแนบรูป': 'ใช้กับแถวเก่าที่เคยส่งรูป และแถว สาธิตในคาบ (ตอนนี้เปลี่ยนเป็นดูคลิปแล้ว)',
   'รับรูปและวิดีโอ': 'ไม่ใช้แล้ว (เปลี่ยนจากถ่ายรูปเป็นดูคลิป) ลบแถวนี้ได้',
   'เก็บรูปไว้ (วัน)': 'ใช้ลบไฟล์รูปหลักฐานเก่าที่ส่งก่อนเปลี่ยนเป็นคลิป',
-  'เก็บวิดีโอไว้ (วัน)': 'ใช้ลบไฟล์วิดีโอเควสบ้านเก่าที่ส่งก่อนเปลี่ยนเป็นคลิป'
+  'เก็บวิดีโอไว้ (วัน)': 'ใช้ลบไฟล์วิดีโอเควสบ้านเก่าที่ส่งก่อนเปลี่ยนเป็นคลิป',
+  'สิ่งที่อยากได้: ตอบครั้งแรกได้แต้ม': 'ได้ทุกครั้งที่ตอบ (บอกได้รอบละครั้ง ทุก 7 วัน) ครูใส่ ไม่นับ ในแท็บกิจกรรมเสริม = ไม่ให้แต้มแถวนั้น',
+  'ป๊อปอัป สิ่งที่อยากได้ (ช่วงทดลอง)': 'เปิด = เด็กที่ยังไม่เคยตอบเห็นป๊อปอัปถามสิ่งที่อยากได้ วันละครั้ง (กดไว้ทีหลังได้) · ตอบแล้วเด้งถามใหม่อาทิตย์ละครั้ง (ครบ 7 วันจากที่ตอบล่าสุด) บอกได้รอบละครั้ง · คำตอบอยู่ในแท็บ สิ่งที่อยากได้ · ปิด = ไม่เด้ง'
 };
 /* ตัวอย่างเควสบ้าน ให้ครูและผู้เชี่ยวชาญตรวจก่อนใช้ */
 var EXAMPLE_QUESTS = [
@@ -6357,15 +6378,20 @@ function unpackDone_(json, code) {
   });
 }
 
+/* 6B-62 ชนิดแถวกิจกรรมเสริมในแคช: เดิมรู้จักแค่ 4 ชนิด ที่เหลือ (สิ่งที่อยากได้ ปาร์ตี้) กลายเป็น คำถาม
+ * ทำให้เด็กที่ตอบป๊อปอัปเกิน 2 วันถูกถามซ้ำ และแต้มปาร์ตี้เก่าไปนับเป็นคำถาม · ชนิดที่ไม่รู้จักเก็บชื่อเต็ม */
+var XKIND_CODE = { event: 'e', clip: 'c', dust: 'd', quiz: 'q', wish: 'w', party: 'p' };
+var XCODE_KIND = { e: 'event', c: 'clip', d: 'dust', q: 'quiz', w: 'wish', p: 'party' };
 function packExtra_(list) {
   return JSON.stringify(list.map(function (x) {
-    return [FQ.dayNum(x.date), x.kind === 'event' ? 'e' : x.kind === 'clip' ? 'c' : x.kind === 'dust' ? 'd' : 'q', x.ok ? 1 : 0, x.kind === 'quiz' ? '' : x.ref, CODE_CHECK[x.check] || ''];
+    return [FQ.dayNum(x.date), XKIND_CODE[x.kind] || String(x.kind || 'quiz'), x.ok ? 1 : 0, x.kind === 'quiz' ? '' : x.ref, CODE_CHECK[x.check] || ''];
   }));
 }
 function unpackExtra_(json, code) {
   return (JSON.parse(json || '[]') || []).map(function (x) {
+    var k = String(x[1] || 'q');
     return {
-      row: 0, id: '', date: FQ.fromDayNum(x[0]), classId: '', code: code, kind: x[1] === 'e' ? 'event' : x[1] === 'c' ? 'clip' : x[1] === 'd' ? 'dust' : 'quiz',
+      row: 0, id: '', date: FQ.fromDayNum(x[0]), classId: '', code: code, kind: XCODE_KIND[k] || (k.length > 1 ? k : 'quiz'),
       ref: x[3] || '', answer: -1, ok: x[2] === 1, check: CHECK_CODE[x[4]] || ''
     };
   });

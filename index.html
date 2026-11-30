@@ -12923,7 +12923,8 @@ $('gm-body').addEventListener('click', function (e) {
 
 /* ===== 6B-39: ป๊อปอัป "สิ่งที่อยากได้" (ช่วงทดลองแอป) =====
  * หลังบ้านส่ง ST.wish = { on, ask, answered, today, bonus, max, opts: [{ id, icon, label }] }
- * เด้งเองบนหน้าแรก วันละครั้ง จนกว่าจะตอบ (กด "ไว้ทีหลัง" ได้) · ตอบครั้งแรกได้แต้มโบนัสครั้งเดียว
+ * เด้งเองบนหน้าแรก วันละครั้ง จนกว่าจะตอบ (กด "ไว้ทีหลัง" ได้)
+ * 6B-62: ตอบแล้ว เด้งถามใหม่อาทิตย์ละครั้ง (ครบ 7 วันจากที่ตอบล่าสุด) บอกได้รอบละครั้ง · ได้แต้มทุกรอบ
  * คำตอบไปที่แท็บ สิ่งที่อยากได้ ครูอ่านคนเดียว เพื่อนไม่เห็น · มีการ์ดเล็กบนหน้าแรกไว้เปิดเองได้ทุกเมื่อ */
 
 var WSH = { pick: [], busy: false, timer: 0, shownFor: '' };
@@ -12969,8 +12970,8 @@ function wishReady() {
 }
 function wishHtml(w) {
   return '<h2 id="wish-title">💡 อยากให้แอปมีอะไรเพิ่ม?</h2>' +
-    '<p class="muted wishsub">ช่วงนี้แอปกำลังทดลอง บอกครูหน่อยนะ เลือกได้หลายอย่าง</p>' +
-    (w.bonus ? '<p class="wishbonus">ตอบครั้งแรกได้ <b>+' + fmt(w.bonus) + ' แต้ม</b> ⭐</p>' : '') +
+    '<p class="muted wishsub">' + (w.answered ? 'ครบอาทิตย์แล้ว บอกครูเพิ่มได้นะ เลือกได้หลายอย่าง' : 'ช่วงนี้แอปกำลังทดลอง บอกครูหน่อยนะ เลือกได้หลายอย่าง') + '</p>' +
+    (w.bonus ? '<p class="wishbonus">' + (w.answered ? 'ตอบรอบนี้ได้' : 'ตอบครั้งแรกได้') + ' <b>+' + fmt(w.bonus) + ' แต้ม</b> ⭐</p>' : '') +
     '<div class="wishchips" role="group" aria-label="สิ่งที่อยากได้">' + (w.opts || []).map(function (o) {
       var on = WSH.pick.indexOf(o.id) >= 0;
       return '<button type="button" class="wishchip' + (on ? ' on' : '') + '" aria-pressed="' + on + '" data-wish="' + esc(o.id) + '"><span aria-hidden="true">' + esc(o.icon) + '</span>' + esc(o.label) + '</button>';
@@ -13019,22 +13020,31 @@ function wishSend() {
     wishMarkShown();
     wishClose(false);
     ding('up');
-    toast(r.xpGained ? 'ขอบคุณที่บอกครูนะ! +' + fmt(r.xpGained) + ' แต้ม ⭐' : 'ขอบคุณที่บอกครูนะ 💡 ครูได้รับแล้ว');
+    toast((r.xpGained ? 'ขอบคุณที่บอกครูนะ! +' + fmt(r.xpGained) + ' แต้ม ⭐' : 'ขอบคุณที่บอกครูนะ 💡 ครูได้รับแล้ว') + ' อาทิตย์หน้าบอกเพิ่มได้');
     if (current === 's-home') renderHome();
     var big = typeof bigOf === 'function' ? bigOf(r) : null;
     if (big) celebrate(big, { kind: 'extra', back: current });
   });
 }
-/* เด้งเองบนหน้าแรก: ยังไม่เคยตอบ + วันนี้ยังไม่เด้ง + ไม่มีหน้าต่างอื่นเปิดอยู่ */
+/* จำนวนวันระหว่างวันที่ 2 วัน (รูปแบบ ปปปป-ดด-วว) */
+function wishGap(a, b) { return Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5); }
+/* ควรเด้งไหม: ถึงรอบตอบ + วันนี้ยังไม่เด้ง
+ * ยังไม่เคยตอบ = เด้งวันละครั้ง · ตอบแล้ว (6B-62) = ครบรอบแล้วเด้ง 1 ครั้ง ถ้ากดไว้ทีหลัง เด้งอีกทีอีก 7 วัน */
+function wishDue(w, a) {
+  if (!w || !w.ask || !a || !ST || !ST.today || a.wishDay === ST.today || WSH.shownFor === ST.today) return false;
+  if (!w.answered || !a.wishDay) return true;
+  return (w.next && a.wishDay < w.next) || wishGap(a.wishDay, ST.today) >= (w.every || 7);
+}
+/* เด้งเองบนหน้าแรก: ถึงรอบ + ไม่มีหน้าต่างอื่นเปิดอยู่ */
 function wishMaybe() {
   clearTimeout(WSH.timer);
   var w = ST && ST.wish, a = active();
   /* เบราว์เซอร์ที่โปรแกรมทดสอบคุม (navigator.webdriver) ไม่เด้งเอง ยกเว้นตั้ง HB_WISH_AUTOPOP · เด็กจริงไม่กระทบ */
   if (navigator.webdriver && !window.HB_WISH_AUTOPOP) return;
-  if (!w || !w.ask || !a || !ST.today || a.wishDay === ST.today || WSH.shownFor === ST.today) return;
+  if (!wishDue(w, a)) return;
   WSH.timer = setTimeout(function () {
     var w2 = ST && ST.wish, a2 = active();
-    if (current !== 's-home' || !w2 || !w2.ask || !a2 || a2.wishDay === ST.today) return;
+    if (current !== 's-home' || !wishDue(w2, a2)) return;
     if (document.querySelector('.sheet-wrap.on, .celebrate.on, #s-onboard.on, .ovl.on')) { wishMaybe(); return; }
     WSH.shownFor = ST.today;
     wishMarkShown();
@@ -13045,10 +13055,10 @@ function wishMaybe() {
 var _cheerCard39w = cheerCard;
 cheerCard = function () {
   var w = ST && ST.wish, h = _cheerCard39w();
-  if (!w || !w.on || w.today) return h;
+  if (!w || !w.on || !w.ask) return h;
   return h + '<button type="button" class="card wishcard" data-wishopen="1"><span class="wishbig" aria-hidden="true">💡</span>' +
     '<div style="flex:1;text-align:left"><b>อยากให้แอปมีอะไรเพิ่ม? บอกครูได้</b>' +
-    '<span class="muted">' + (w.bonus ? 'ตอบครั้งแรกได้ +' + fmt(w.bonus) + ' แต้ม ⭐' : 'บอกความคิดใหม่ได้วันละครั้ง') + '</span></div></button>';
+    '<span class="muted">' + (w.bonus ? (w.answered ? 'ครบอาทิตย์แล้ว ตอบได้ +' : 'ตอบครั้งแรกได้ +') + fmt(w.bonus) + ' แต้ม ⭐' : 'บอกครูได้อาทิตย์ละครั้ง') + '</span></div></button>';
 };
 $('home-body').addEventListener('click', function (e) {
   var b = e.target.closest ? e.target.closest('[data-wishopen]') : null;
